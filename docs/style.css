@@ -45,8 +45,15 @@ header{background:var(--brand);color:#fff;padding-block:28px 26px}
 .chip.test,.chip.quiz{background:var(--sun);color:var(--sunink);font-weight:600}
 
 #notice{background:light-dark(#fff0df,#4a2a08);padding-block:12px}
-.filter{display:flex;align-items:center;gap:10px;padding-top:22px}
-.filter label{margin:0}.filter select{width:auto;max-width:min(420px,75vw)}
+.filter{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding-top:22px}
+#showLabel{font-weight:600}
+#courses{display:flex;flex-wrap:wrap;gap:6px}
+#courses label{display:flex;align-items:center;gap:8px;margin:0;min-height:42px;padding:0 14px 0 12px;border:1px solid var(--line);border-radius:8px;font-weight:400;cursor:pointer}
+#courses label:has(:checked){background:var(--panel);border-color:var(--link);font-weight:600}
+input[type=checkbox]{width:20px;height:20px;min-height:0;margin:0;flex:none;accent-color:var(--link);cursor:pointer}
+.head{display:flex;justify-content:space-between;align-items:center;min-height:44px;margin-bottom:8px}.head h2{margin:0}
+.tick{display:grid;grid-template-columns:32px minmax(0,1fr)}
+.tick>label{margin:-12px 0 -12px -12px;padding:14px 0 0 12px;cursor:pointer}
 
 main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:44px 56px;padding-block:26px 48px}
 .group{display:grid;grid-template-columns:92px minmax(0,1fr);gap:16px;padding:14px 0;border-top:1px solid var(--line);scroll-margin-top:16px}

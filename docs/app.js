@@ -17,7 +17,7 @@ function h(tag, props, ...kids) {
     else if (k in el && k !== "list") el[k] = v;
     else el.setAttribute(k, v);
   }
-  el.append(...kids.flat().filter(k => k != null && k !== false && k !== ""));
+  el.append(...kids.flat(3).filter(k => k != null && k !== false && k !== ""));
   return el;
 }
 const link = (href, text) => /^(https?|moodlemobile):\/\//.test(href)
@@ -57,7 +57,8 @@ function left(s) {
 
 const code = i => i.course == null || i.course === "" ? "" :
   typeof i.course === "string" ? i.course : ((state.data.courses || []).find(c => c.id === i.course) || {}).code || "";
-const chosen = i => !$("course").value || code(i) === $("course").value;
+// Unticked courses are what is saved, so a new course shows up without being asked for.
+const chosen = i => !code(i) || !state.off.includes(code(i));
 
 const doneKey = w => `${state.data.site}|${w.id}`;
 function progress(w) {
@@ -149,13 +150,32 @@ function drawWork() {
       w.submitted_at ? `submitted ${when(w.submitted_at)}` : w.opens > now() ? `opens ${when(w.opens)}` : null,
       !w.submitted_at && (w.due ? `${w.type === "assignment" ? "due" : "closes"} ${when(w.due)}${midnight(w.due)}` : "no due date"), w.grade && `grade ${w.grade}`].filter(Boolean).join(" · ")),
     ["Overdue", "Missed", "Marked done"].includes(p.text) && h("div", {className: "links"},
-      h("button", {onclick: ev => markDone(ev.target, w, p.text !== "Marked done")}, p.text === "Marked done" ? "Undo" : "Mark as done"))),
+      h("button", {onclick: () => markDone(w, p.text !== "Marked done")}, p.text === "Marked done" ? "Undo" : "Mark as done"))),
     {todo: "Nothing left to submit.", done: "Nothing done yet.", missed: "Nothing missed."}[tab]);
 }
 
 function list(id, rows, draw1, empty) {
   $(id).replaceChildren(...rows.slice(0, limits[id]).map(draw1), ...(rows.length ? [] : [h("p", {className: "empty"}, empty)]),
     ...(rows.length > limits[id] ? [h("button", {className: "more", onclick: () => { limits[id] += 15; draw(); }}, `Show more (${rows.length - limits[id]})`)] : []));
+}
+// The time is part of the mark, so a hidden forum or note comes back when a lecturer adds something newer.
+const hideKey = i => `${state.data.site}|${i.id}|${i.time}`;
+const showHidden = {posts: false, notes: false};
+async function hide(i, on) {
+  const same = `${state.data.site}|${i.id}|`, key = hideKey(i);
+  try { await change("hidden", list => [...list.filter(k => k.startsWith(state.data.site + "|") && !k.startsWith(same)), ...(on ? [key] : [])]); }
+  catch (e) { notice(e.message); }
+}
+function hideable(id, rows, draw1, empty) {
+  const marks = new Set(state.hidden), hidden = rows.filter(i => marks.has(hideKey(i)));
+  if (!hidden.length) showHidden[id] = false;
+  const old = showHidden[id];
+  list(id, old ? hidden : rows.filter(i => !marks.has(hideKey(i))), i => h("div", {className: "row tick"},
+    h("label", {title: old ? "Untick to show again" : "Tick to hide"},
+      h("input", {type: "checkbox", checked: old, "aria-label": `Hide ${i.title}`, onchange: ev => hide(i, ev.target.checked)})),
+    h("div", null, draw1(i))), hidden.length ? "All hidden." : empty);
+  $(id + "Hidden").hidden = !hidden.length;
+  $(id + "Hidden").textContent = old ? "Back to latest" : `Hidden (${hidden.length})`;
 }
 const isNew = i => Math.max(i.time, i.found || 0) > now() - 2 * DAY && h("span", {className: "new"}, "New");
 const files = i => i.files.map(f => link(fileUrl(f.url), f.name));
@@ -166,7 +186,7 @@ function postText(p, label) {
 }
 const byline = p => p.reply_by ? `reply from ${p.reply_by}` : p.author;
 function drawPosts() {
-  list("posts", (state.data.posts || []).filter(p => p.kind && chosen(p)), p => h("div", {className: "row"},
+  hideable("posts", (state.data.posts || []).filter(p => p.kind && chosen(p)), p => [
     h("p", {className: "title"}, link(page(p.url), p.title), isNew(p)),
     h("p", {className: "meta"}, [code(p), p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p),
       p.time ? when(p.time) : null].filter(Boolean).join(" · ")),
@@ -174,26 +194,25 @@ function drawPosts() {
     p.files.length > 0 && h("div", {className: "links"}, files(p)),
     (p.posts || []).map(q => h("div", {className: "reply"}, h("p", null, link(page(q.url), q.title)),
       h("p", {className: "meta"}, `${byline(q)} · ${when(q.time)}`), postText(q, "Read post"),
-      q.files.length > 0 && h("div", {className: "links"}, files(q))))), "No posts from your lecturers yet.");
+      q.files.length > 0 && h("div", {className: "links"}, files(q))))], "No posts from your lecturers yet.");
 }
 
 function drawNotes() {
-  list("notes", (state.data.notes || []).filter(chosen), n => h("div", {className: "row"},
+  hideable("notes", (state.data.notes || []).filter(chosen), n => [
     h("p", {className: "title"}, n.files.length === 1 ? link(files(n)[0].href, n.title)
       : link(n.external || page(n.url), n.title), isNew(n)),
     h("p", {className: "meta"}, [code(n), NOTE[n.kind], n.section, n.time ? when(n.time) : null].filter(Boolean).join(" · ")),
     n.files.length > 1 && h("details", {open: opened.has(n.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](n.id)},
-      h("summary", null, `${n.files.length} files`), h("div", {className: "links"}, files(n)))), "No notes in your courses yet.");
+      h("summary", null, `${n.files.length} files`), h("div", {className: "links"}, files(n)))], "No notes in your courses yet.");
 }
 
 function draw() {
-  const d = state.data, old = $("course").value, own = state.mine.map(e => e.course).filter(Boolean);
-  const codes = [...new Set([...(d.courses || []).map(c => c.code), ...own])];
-  $("course").replaceChildren(h("option", {value: ""}, "All courses"), ...codes.map(c => {
-    const full = (d.courses || []).find(x => x.code === c);
-    return h("option", {value: c}, full && full.name !== c ? (full.name.startsWith(c) ? full.name : `${c} ${full.name}`) : c);
-  }));
-  $("course").value = codes.includes(old) ? old : "";
+  const d = state.data, focused = document.activeElement && document.activeElement.id;
+  const codes = courseCodes(), on = codes.filter(c => !state.off.includes(c));
+  $("courses").replaceChildren(...codes.map(c => h("label", {title: ((d.courses || []).find(x => x.code === c) || {}).name},
+    h("input", {type: "checkbox", id: "course-" + c, checked: on.includes(c), onchange: ev => setCourses([c], ev.target.checked)}), h("span", null, c))),
+    ...(on.length < codes.length ? [h("button", {className: "quiet", id: "allCourses", onclick: () => setCourses(codes, true)}, "Show all")] : []));
+  $("noCourses").hidden = !codes.length || on.length > 0;
   $("status").textContent = running ? "Refreshing from eLearn. This takes a minute or two."
     : `${d.synced_at ? `Updated ${when(d.synced_at)}` : "Not updated yet"}. Next refresh ${dayName(nextRefresh())}, around ${time(nextRefresh())}.`;
   $("refresh").disabled = running;
@@ -204,6 +223,11 @@ function draw() {
   $("who").textContent = d.user ? `eLearn account: ${d.user}` : "";
   $("openIn").value = inApp() ? "app" : "browser";
   drawTimeline(); drawWork(); drawPosts(); drawNotes();
+  if (focused && $(focused) && document.activeElement !== $(focused)) $(focused).focus({preventScroll: true});
+}
+const courseCodes = () => [...new Set([...(state.data.courses || []).map(c => c.code), ...state.mine.map(e => e.course)].filter(Boolean))].sort();
+async function setCourses(codes, show) {
+  try { await change("off", list => [...list.filter(c => !codes.includes(c)), ...(show ? [] : codes)]); } catch (e) { notice(e.message); }
 }
 function notice(text) { $("notice").textContent = text; $("notice").hidden = !text; }
 // 6 am and 6 pm in Malaysia are 22:00 and 10:00 UTC.
@@ -238,41 +262,58 @@ const decode = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/
 const encode = s => btoa(Array.from(new TextEncoder().encode(s), b => String.fromCharCode(b)).join(""));
 
 // Change your own events on top of the newest copy, so the phone and laptop never overwrite each other.
-const FILES = {mine: ["my-events", events], done: ["done", list => (Array.isArray(list) ? list : []).filter(k => typeof k === "string")]};
-let queue = Promise.resolve(), writes = 0;
+const strings = list => (Array.isArray(list) ? list : []).filter(k => typeof k === "string");
+const FILES = {mine: ["my-events", events], done: ["done", strings], hidden: ["hidden", strings], off: ["courses-off", strings]};
+let queue = Promise.resolve(), writes = 0, saving = 0, confirmed = {};
+const batches = {};
+const applied = (value, edits) => edits.reduce((v, edit) => edit(v), value);
+// Shows a change at once, then saves it. Quick taps are saved together, one save at a time.
 function change(what, edit) {
-  const [name, clean] = FILES[what], path = `/contents/${name}.json`;
-  // One save at a time from this device, so quick taps don't trip over each other.
-  const job = queue.then(async () => {
-    for (let n = 0; ; n++) {
-      const file = await github(path, {missing: null});
-      const next = edit(file ? clean(JSON.parse(decode(file.content))) : []);
-      try {
-        await github(path, {method: "PUT", body: {message: `Update ${name}`, sha: file ? file.sha : undefined, content: encode(JSON.stringify(next, null, 1))}});
-        writes++; state[what] = next; keep(); draw(); return;
-      } catch (e) { if (![409, 422].includes(e.status) || n > 3) throw e; }
+  state[what] = edit(state[what]); draw();
+  if (batches[what]) { batches[what].edits.push(edit); return batches[what].job; }
+  const batch = batches[what] = {edits: [edit]}, [name, clean] = FILES[what], path = `/contents/${name}.json`;
+  saving++;
+  batch.job = queue.then(async () => {
+    let sealed = false;
+    try {
+      for (let n = 0; ; n++) {
+        const file = await github(path, {missing: null});
+        if (!sealed) { sealed = true; batches[what] = null; } // later taps start the next save
+        const next = applied(file ? clean(JSON.parse(decode(file.content))) : [], batch.edits);
+        try {
+          await github(path, {method: "PUT", body: {message: `Update ${name}`, sha: file ? file.sha : undefined, content: encode(JSON.stringify(next, null, 1))}});
+          confirmed[what] = next; break;
+        } catch (e) { if (![409, 422].includes(e.status) || n > 3) throw e; }
+      }
+    } finally {
+      if (!sealed) batches[what] = null;
+      writes++; saving--; last = ""; // so the next load is compared with nothing older
+      // Saved, or put back as it was; either way keep taps that are still waiting.
+      state[what] = applied(confirmed[what], batches[what] ? batches[what].edits : []);
+      if (!saving) keep();
+      draw();
     }
   });
-  queue = job.catch(() => {});
-  return job;
+  queue = batch.job.catch(() => {});
+  return batch.job;
 }
 const keep = () => { try { localStorage.setItem("copy", JSON.stringify(state)); } catch { /* storage full: only offline viewing is lost */ } };
 
 async function load() {
-  if (!token) return;
+  if (!token || saving) return;
   try {
     // The repository itself first: a private repository a key cannot see looks the same as a missing file.
     if (!state) await github("");
     const before = writes;
-    const [data, status, mine, done] = await Promise.all(["elearn", "status", "my-events", "done"].map(f =>
+    const names = Object.keys(FILES);
+    const [data, status, ...own] = await Promise.all(["elearn", "status", ...names.map(k => FILES[k][0])].map(f =>
       github(`/contents/${f}.json`, {raw: true, missing: {}})));
-    if (writes !== before) return; // something was saved meanwhile, so this copy is already old
-    const fresh = {data, status, mine: FILES.mine[1](mine), done: FILES.done[1](done)}, text = JSON.stringify(fresh) + Math.floor(now() / 60) + running;
+    if (saving || writes !== before) return; // something was saved meanwhile, so this copy is already old
+    const mineNow = Object.fromEntries(names.map((k, i) => [k, FILES[k][1](own[i])]));
+    const fresh = {data, status, ...mineNow}, text = JSON.stringify(fresh) + Math.floor(now() / 60) + running;
     offline = false;
     if (text === last) return;
-    // Don't redraw under someone who is picking a course.
-    if (document.activeElement === $("course") && state) return;
-    last = text; state = fresh; keep(); show();
+    last = text; state = fresh; confirmed = mineNow; keep(); show();
   } catch (e) {
     if (e instanceof Refused) return connect(e.message);
     offline = true; last = "";
@@ -296,11 +337,11 @@ async function watch(before, since) {
   timer = setTimeout(() => watch(before, since), 6000);
 }
 
-async function markDone(button, w, done) {
-  const key = doneKey(w); button.disabled = true;
+async function markDone(w, done) {
+  const key = doneKey(w);
   // Marks from earlier academic years are dropped, because eLearn starts again each year.
   try { await change("done", list => [...list.filter(k => k !== key && k.startsWith(state.data.site + "|")), ...(done ? [key] : [])]); }
-  catch (e) { notice(e.message); button.disabled = false; }
+  catch (e) { notice(e.message); }
 }
 async function toggleDone(i) {
   try { await change("mine", list => list.map(e => e.id === i.id ? {...e, done: !i.done} : e)); } catch (e) { notice(e.message); }
@@ -310,9 +351,9 @@ function editEvent(e) {
   editing = e || null;
   $("eventHeading").textContent = e ? "Edit event" : "Add event";
   $("eventForm").reset(); $("eventError").hidden = true; $("eventDelete").hidden = !e;
-  const codes = [...new Set([...(state.data.courses || []).map(c => c.code), e && e.course, $("course").value].filter(Boolean))];
+  const codes = courseCodes(), shown = codes.filter(c => !state.off.includes(c));
   $("evCourse").replaceChildren(h("option", {value: ""}, "No course"), ...codes.map(c => h("option", {value: c}, c)));
-  $("evCourse").value = e ? e.course : $("course").value;
+  $("evCourse").value = e ? e.course : shown.length === 1 ? shown[0] : "";
   if (e) {
     const d = at(e.start), p = n => String(n).padStart(2, "0");
     document.querySelector(`input[name=type][value=${e.type}]`).checked = true;
@@ -333,6 +374,7 @@ $("eventForm").addEventListener("submit", async ev => {
       title: $("evTitle").value.trim(), course: $("evCourse").value, start, end: start + minutes * 60, text: $("evText").value.trim(), done: editing ? editing.done : false};
     await change("mine", list => [...list.filter(x => x.id !== e.id), e]);
     $("eventDialog").close();
+    if (!chosen(e)) notice(`Saved. ${e.course} is not ticked, so this event is not shown.`);
   } catch (e) { eventError(e); }
   $("eventSave").disabled = false;
 });
@@ -344,7 +386,7 @@ $("eventDelete").addEventListener("click", async () => {
 });
 $("eventCancel").addEventListener("click", () => $("eventDialog").close());
 $("add").addEventListener("click", () => editEvent());
-$("course").addEventListener("change", () => draw());
+for (const id of ["posts", "notes"]) $(id + "Hidden").addEventListener("click", () => { showHidden[id] = !showHidden[id]; draw(); });
 $("openIn").addEventListener("change", () => { localStorage.setItem("openIn", $("openIn").value); draw(); });
 $("refresh").addEventListener("click", async () => {
   try {
@@ -388,7 +430,10 @@ $("homeHint").hidden = !navigator.standalone;
 $("repoName").textContent = `${OWNER}/usm-elearn-tracker`;
 if (token) {
   try { state = JSON.parse(localStorage.getItem("copy")); } catch { state = null; }
-  if (state) { state.done = state.done || []; show(); }
+  if (state) {
+    for (const k in FILES) state[k] = confirmed[k] = state[k] || [];
+    show();
+  }
 } else connect();
 load();
 setInterval(() => document.hidden || load(), 60000);
