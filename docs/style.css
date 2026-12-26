@@ -57,7 +57,7 @@ header{background:var(--brand);color:#fff;padding-block:28px 26px}
 #courses .links{gap:2px 20px;padding-top:6px}
 .links button:disabled{color:var(--soft);text-decoration:none}
 input[type=checkbox]{width:20px;height:20px;min-height:0;margin:0;flex:none;accent-color:var(--link);cursor:pointer}
-.head{display:flex;justify-content:space-between;align-items:center;min-height:44px;margin-bottom:8px}.head h2{margin:0}
+.head{display:flex;justify-content:space-between;align-items:center;min-height:44px;margin-bottom:8px}.head h2{margin:0 auto 0 0}
 .tick{display:grid;grid-template-columns:32px minmax(0,1fr)}
 .tick>label{margin:-12px 0 -12px -12px;padding:14px 0 0 12px;cursor:pointer}
 
@@ -86,6 +86,7 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:44px 
 .late{display:block;width:100%;height:auto;padding:12px 14px;margin-bottom:14px;text-align:left;color:var(--test);border-color:currentColor;font-weight:600}
 .tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .tabs button{min-height:38px;padding:0 14px;border-radius:19px}
+.tabs .dot{display:inline-block;width:9px;height:9px;margin-left:7px;border-radius:50%;background:var(--sun)}
 .tabs button[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
 details summary{cursor:pointer;color:var(--link);font-size:15px}
 .reply{margin-top:10px;padding-left:16px}

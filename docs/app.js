@@ -2,8 +2,11 @@
 {
 const $ = id => document.getElementById(id);
 const DAY = 86400;
-const KIND = {quiz: "Quiz", test: "Test", assignment: "Assignment", class: "Online class", deadline: "Deadline", event: "Event"};
-const NOTE = {resource: "File", folder: "Folder", url: "Link", page: "Page", book: "Book"};
+const KIND = {quiz: "Quiz", test: "Test", assignment: "Assignment", class: "Class", deadline: "Deadline", event: "Event"};
+const NOTE = {resource: "File", folder: "Folder", url: "Link", page: "Page", book: "Book", video: "Video", picture: "Picture"};
+const ABOUT = {all: "All", test: "Tests", class: "Classes", work: "Assignments", other: "Other"};
+const MATERIAL = {lecture: "Lecture notes", practice: "Practice", info: "Briefs and info", media: "Videos and links"};
+const shown = {posts: "all", notes: "lecture"};
 let state = null, last = "", tab = "todo", editing = null;
 const limits = {posts: 6, work: 8, attendance: 5};
 const opened = new Set();
@@ -176,25 +179,55 @@ function tickable(id, rows) {
     row: (i, kids) => h("div", {className: "row tick"}, h("label", {title: old ? "Untick to show again" : "Tick to hide"},
       h("input", {type: "checkbox", checked: old, "aria-label": `Hide ${i.title}`, onchange: ev => hide(i, ev.target.checked)})), h("div", null, kids))};
 }
-const isNew = i => Math.max(i.time, i.found || 0) > now() - 2 * DAY && h("span", {className: "new"}, "New");
-const files = i => i.files.map(f => link(fileUrl(f.url), f.name));
-
-function postText(p, label) {
-  return p.text && h("details", {open: opened.has(p.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](p.id)},
-    h("summary", null, label), h("p", {className: "text"}, linkify(p.text)));
+// New for two days, or until you open it on any device. A later change by the lecturer makes it new again.
+const isFresh = i => i.time > now() - 2 * DAY && !state.seen.includes(hideKey(i));
+const isNew = i => isFresh(i) && h("span", {className: "new"}, "New");
+async function view(items) {
+  const keys = items.filter(isFresh).map(hideKey);
+  if (!keys.length) return;
+  // Marks older than the two days have no use, so they are dropped.
+  const recent = k => k.startsWith(state.data.site + "|") && Number(k.slice(k.lastIndexOf("|") + 1)) > now() - 3 * DAY;
+  try { await change("seen", list => [...list.filter(k => recent(k) && !keys.includes(k)), ...keys]); } catch { /* offline: it stays new */ }
 }
+// After the browser has followed the link, because marking redraws the page.
+function opens(i, el) {
+  for (const type of ["click", "auxclick"]) el.addEventListener(type, () => setTimeout(() => view([i])));
+  return el;
+}
+function fold(i, id, label, ...kids) {
+  return h("details", {open: opened.has(id)}, h("summary", {id: "read-" + id, onclick: ev => {
+    const opening = !ev.currentTarget.parentElement.open;
+    opened[opening ? "add" : "delete"](id);
+    if (opening) setTimeout(() => view([i]));
+  }}, label), kids);
+}
+function tabsFor(id, labels, rows, typeOf) {
+  const all = Object.keys(labels)[0] === "all", of = k => k === "all" ? rows : rows.filter(i => typeOf(i) === k);
+  if (!of(shown[id]).length && rows.length) shown[id] = Object.keys(labels).find(k => of(k).length);
+  $(id + "Tabs").replaceChildren(...Object.entries(labels).filter(([k]) => of(k).length).map(([k, label]) =>
+    h("button", {id: `${id}-${k}`, "aria-pressed": String(shown[id] === k), onclick: () => { shown[id] = k; if (id in limits) limits[id] = 6; draw(); }}, `${label} ${of(k).length}`,
+      !(all && k === "all") && of(k).some(isFresh) && h("span", {className: "dot", role: "img", "aria-label": "has new items"}))));
+  return of(shown[id]);
+}
+const files = (i, top = i) => i.files.map(f => opens(top, link(fileUrl(f.url), f.name)));
+
+const postText = (p, label, top = p) => p.text && fold(top, p.id, label, h("p", {className: "text"}, linkify(p.text)));
 const byline = p => p.reply_by ? `reply from ${p.reply_by}` : p.author;
 function drawPosts() {
   const t = tickable("posts", (state.data.posts || []).filter(p => p.kind && chosen(p)));
-  list("posts", t.rows, p => t.row(p, [
-    h("p", {className: "title"}, link(page(p.url), p.title), isNew(p)),
-    h("p", {className: "meta"}, [code(p), p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p),
+  $("postsTabs").hidden = t.old || !t.rows.length;
+  $("postsRead").hidden = t.old || !t.rows.some(isFresh);
+  $("postsRead").onclick = () => view(t.rows);
+  const rows = t.old ? t.rows : tabsFor("posts", ABOUT, t.rows, p => p.about || "other");
+  list("posts", rows, p => t.row(p, [
+    h("p", {className: "title"}, opens(p, link(page(p.url), p.title)), isNew(p)),
+    h("p", {className: "meta"}, [code(p), p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p), p.where,
       p.time ? when(p.time) : null].filter(Boolean).join(" · ")),
-    postText(p, p.kind === "forum" ? "Read instructions" : "Read post"),
-    p.files.length > 0 && h("div", {className: "links"}, files(p)),
-    (p.posts || []).map(q => h("div", {className: "reply"}, h("p", null, link(page(q.url), q.title)),
-      h("p", {className: "meta"}, `${byline(q)} · ${when(q.time)}`), postText(q, "Read post"),
-      q.files.length > 0 && h("div", {className: "links"}, files(q))))]), t.none || "No posts from your lecturers yet.");
+    postText(p, p.kind === "forum" ? "Read instructions" : "Read announcement"),
+    (p.join || p.files.length > 0) && h("div", {className: "links"}, p.join && opens(p, link(p.join, "Class link")), files(p)),
+    (p.posts || []).map(q => h("div", {className: "reply"}, h("p", null, opens(p, link(page(q.url), q.title))),
+      h("p", {className: "meta"}, `${byline(q)} · ${when(q.time)}`), postText(q, "Read post", p),
+      q.files.length > 0 && h("div", {className: "links"}, files(q, p))))]), t.none || "No announcements from your lecturers yet.");
 }
 
 // Notes, one expandable group for each course. Which groups are open is remembered on this device.
@@ -202,11 +235,15 @@ let groupsOpen = {};
 try { groupsOpen = JSON.parse(localStorage.getItem("groups")) || {}; } catch { /* start fresh */ }
 function drawNotes() {
   const t = tickable("notes", (state.data.notes || []).filter(chosen)), groups = new Map();
-  for (const n of t.rows) groups.set(code(n), [...(groups.get(code(n)) || []), n]);
-  const fresh = [...groups].filter(([, rows]) => rows.some(isNew)).map(([c]) => c);
+  $("notesTabs").hidden = t.old || !t.rows.length;
+  $("notesRead").hidden = t.old || !t.rows.some(isFresh);
+  $("notesRead").onclick = () => view(t.rows);
+  const rows = t.old ? t.rows : tabsFor("notes", MATERIAL, t.rows, n => n.type || "lecture");
+  for (const n of rows) groups.set(code(n), [...(groups.get(code(n)) || []), n]);
+  const fresh = [...groups].filter(([, rows]) => rows.some(isFresh)).map(([c]) => c);
   $("notes").replaceChildren(...[...groups].map(([c, rows], n) => {
     const byDefault = fresh.length ? fresh.includes(c) : n === 0, isOpen = t.old || (groupsOpen[c] ?? byDefault);
-    const key = "notes " + c, most = limits[key] || 5, news = rows.filter(isNew).length;
+    const key = `notes ${shown.notes} ${c}`, most = limits[key] || 5, news = rows.filter(isFresh).length;
     return h("details", {className: "subject", open: isOpen},
       h("summary", {id: "group-" + c, onclick: ev => {
         groupsOpen[c] = !ev.currentTarget.parentElement.open;
@@ -214,10 +251,10 @@ function drawNotes() {
       }}, h("span", {className: "name"}, h("b", null, c), " ", courseName(c)), news > 0 && h("span", {className: "new"}, `${news} new`),
         h("span", {className: "count"}, String(rows.length))),
       rows.slice(0, most).map(n => t.row(n, [
-        h("p", {className: "title"}, n.files.length === 1 ? link(files(n)[0].href, n.title) : link(n.external || page(n.url), n.title), isNew(n)),
+        h("p", {className: "title"}, opens(n, link(n.files.length === 1 ? fileUrl(n.files[0].url) : n.external || page(n.url), n.title)), isNew(n)),
         h("p", {className: "meta"}, [NOTE[n.kind], n.section, n.time ? when(n.time) : null].filter(Boolean).join(" · ")),
-        n.files.length > 1 && h("details", {open: opened.has(n.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](n.id)},
-          h("summary", null, `${n.files.length} files`), h("div", {className: "links"}, files(n)))])),
+        n.files.length > 1 && fold(n, n.id, `${n.files.length} files`, h("div", {className: "links"}, files(n))),
+        n.text && n.type !== "lecture" && fold(n, n.id + ":text", "Read description", h("p", {className: "text"}, linkify(n.text)))])),
       rows.length > most && h("button", {className: "more", onclick: () => { limits[key] = most + 15; groupsOpen[c] = true; draw(); }}, `Show more (${rows.length - most})`));
   }), ...(t.rows.length ? [] : [h("p", {className: "empty"}, t.none || "No notes in your courses yet.")]));
 }
@@ -283,8 +320,10 @@ let token = localStorage.getItem("token"), offline = false, running = false, tim
 class Refused extends Error {}
 async function github(path, {method = "GET", body, raw, missing} = {}) {
   let r;
+  // GitHub gives a file's plain and detailed forms the same tag, so a browser that remembers one can hand it back
+  // for the other. Only the plain form may be remembered.
   try {
-    r = await fetch(REPO + path, {method, body: body && JSON.stringify(body), cache: "no-cache",
+    r = await fetch(REPO + path, {method, body: body && JSON.stringify(body), cache: raw ? "no-cache" : "no-store",
       headers: {Authorization: `Bearer ${token}`, Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}});
   } catch { throw new Error("No connection, so nothing was saved. Try again when you are online."); }
   if (r.status === 404 && missing !== undefined) return missing;
@@ -300,7 +339,7 @@ const encode = s => btoa(Array.from(new TextEncoder().encode(s), b => String.fro
 
 // Change your own events on top of the newest copy, so the phone and laptop never overwrite each other.
 const strings = list => (Array.isArray(list) ? list : []).filter(k => typeof k === "string");
-const FILES = {mine: ["my-events", events], done: ["done", strings], hidden: ["hidden", strings], off: ["courses-off", strings]};
+const FILES = {mine: ["my-events", events], done: ["done", strings], hidden: ["hidden", strings], off: ["courses-off", strings], seen: ["seen", strings]};
 let queue = Promise.resolve(), writes = 0, saving = 0, confirmed = {};
 const batches = {};
 const applied = (value, edits) => edits.reduce((v, edit) => edit(v), value);
@@ -315,6 +354,7 @@ function change(what, edit) {
     try {
       for (let n = 0; ; n++) {
         const file = await github(path, {missing: null});
+        if (file && typeof file.content !== "string") throw new Error("GitHub sent an incomplete reply, so nothing was saved. Reload the page and try again.");
         if (!sealed) { sealed = true; batches[what] = null; } // later taps start the next save
         const next = applied(file ? clean(JSON.parse(decode(file.content))) : [], batch.edits);
         try {

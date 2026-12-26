@@ -19,7 +19,7 @@ class Fake:
         self.token, self.logins, self.bad_logins, self.sent_password_to = "tok1", 0, 0, set()
         self.extra_step, self.calls, self.late_note = False, [], False
         self.relay = "form"
-        self.typed, self.label = "Tutorial 9", ""
+        self.typed, self.label, self.course_page = "Tutorial 9", "", False
 
     @property
     def root(self):
@@ -143,7 +143,8 @@ class Fake:
 
     def mod_forum_get_forums_by_courses(self, f):
         assert f["courseids[0]"] == "11"
-        return [{"id": 21, "course": 11, "cmid": 121, "name": "Announcements", "type": "news", "intro": "News", "timemodified": 1},
+        return [{"id": 21, "course": 11, "cmid": 121, "name": "Announcements", "type": "news",
+                 "intro": "<p>General news and announcements</p><p>Join our Telegram group: https://t.me/x</p>" if self.course_page else "News", "timemodified": 1},
                 {"id": 22, "course": 12, "cmid": 122, "name": "Discussion: sampling", "type": "general", "numdiscussions": 3,
                  "intro": "<p>Post one example.</p>", "timemodified": self.now - 10 * D},
                 {"id": 23, "course": 13, "cmid": 123, "name": "Empty forum", "type": "general", "numdiscussions": 0, "intro": "", "timemodified": 5}]
@@ -194,9 +195,20 @@ class Fake:
                 13: [{"id": 47, "modname": "resource", "name": "8051 datasheet", "contents": [file("8051.pdf", n - 30 * D)]}]}[cid]
         if self.late_note and cid == 13:
             mods.append({"id": 48, "modname": "resource", "name": "Old file added today", "contents": [file("old.pdf", n - 400 * D)]})
+        summary = ""
+        if self.course_page and cid == 11:
+            day = time.gmtime(n + 4 * D + 8 * H)
+            summary = (f"<p>Attention!!!</p><p>Retake for Quiz 1</p><p>Date: {time.strftime('%d %B %Y', day)}</p><p>Time: 10:00 - 11:00 AM</p><p>Venue: Seminar Room</p>"
+                       + ("<p>Bring a calculator</p>" if self.course_page == "changed" else "")
+                       + '<p>Part 1 video</p><video><a href="https://youtu.be/B6OFy3taIl4">B6OFy3taIl4</a></video>')
+            mods += [{"id": 70, "modname": "page", "name": "Online class today", "description": "<p>Dear students,</p><p>Join https://meet.google.com/abc-defg-hij at 11am</p>",
+                      "contents": [file("index.html", n - 3 * D)]},
+                     {"id": 71, "modname": "lesson", "name": "Group formation", "description": "<p>Please register your group members this week.</p>"},
+                     {"id": 72, "modname": "label", "name": "Lecture 2 recording", "description":
+                      f'<p>Tuesday, 2000 to 2200 (online)</p><video><source src="{self.root}/pluginfile.php/9/mod_label/intro/L2.mp4"></video>'}]
         for m in mods:
             m.setdefault("url", f"{self.root}/mod/{m['modname']}/view.php?id={m['id']}")
-        return [{"id": 1, "name": "Week 7", "modules": mods}]
+        return [{"id": 900 if cid == 11 else cid, "name": "Week 7" if not summary else "21 December - 27 December", "summary": summary, "modules": mods}]
 
     def mod_assign_get_assignments(self, f):
         n = self.now

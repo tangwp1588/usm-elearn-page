@@ -5,7 +5,7 @@ import pytest
 
 from fake_usm import D, EMAIL, PASSWORD, Fake
 from tracker import dates, portal, run
-from tracker.sync import course_labels, kind_from_words, short_code, to_text
+from tracker.sync import MEETING, NOT_ON, about, course_labels, headline, kind_from_words, note_type, read, short_code, to_text
 
 
 @pytest.fixture
@@ -179,7 +179,7 @@ def test_typed_events_reach_the_timeline(usm, tmp_path):
     usm.label = f"<p>Welcome</p><p>Quiz 5: {day.day}/{day.month}/{day.year}</p>"
     run.main(tmp_path)
     found = {e["title"]: e for e in data(tmp_path)["events"] if e.get("found")}
-    assert found[usm.typed]["type"] == "test" and found[usm.typed]["found"] == "a note title" and len(found) == 2
+    assert found[usm.typed]["type"] == "test" and found[usm.typed]["found"] == "a note" and len(found) == 2
     usm.broken = {"core_course_get_contents:11"}
     run.main(tmp_path)
     assert usm.typed in [e["title"] for e in data(tmp_path)["events"]]
@@ -211,3 +211,84 @@ def test_same_code_is_two_courses():
 
 def test_short_code():
     assert [short_code(c) for c in ("EEE332-261-000", "LSP301-261-000/groupUU", "Orientation")] == ["EEE332", "LSP301", "Orientation"]
+
+
+def found(text, written=datetime(2026, 12, 20, tzinfo=dates.MALAYSIA).timestamp()):
+    def clock(s):
+        return datetime.fromtimestamp(s, dates.MALAYSIA).strftime("%d %b %H:%M")
+    return [(h["kind"], h["title"], clock(h["start"]), clock(h["end"]), h["timed"], h["venue"])
+            for h in dates.scan(text, written, lambda line: kind_from_words(line, None), NOT_ON)]
+
+
+def test_dates_spread_over_lines():
+    assert found("Attention!!!\nRetake for Quiz 1: EEE350\nDate: 17 December 2026 (Thursday)\nTime: 10:00 - 11:00 AM\nVenue: Seminar Room") == [
+        ("quiz", "Retake for Quiz 1: EEE350", "17 Dec 10:00", "17 Dec 11:00", True, "Venue: Seminar Room")]
+    assert found("Retake for Quiz 1\nDate: 17 December 2026\nTime: TBA\nVenue: TBA")[0][4] is False
+    assert found("Online Lecture EEE 350\nThursday, 24 December 2026\n09:00 - 11:00\nhttps://x.webex.com/j.php?MTID=m1") == [
+        ("class", "Online Lecture EEE 350", "24 Dec 09:00", "24 Dec 11:00", True, "")]
+
+
+def test_weekly_class_plan():
+    week = ("🏫 FACE-TO-FACE 📅 Monday, 21 December 2026 · 1400 to 1600\n📍 DK3\n❌ CANCELLED 📅 Tuesday, 22 December 2026 · 2000 to 2200 (online)\n"
+            "There is no online class on Tuesday this week.\n💻 ONLINE 🔄 REPLACEMENT CLASS 📅 Wednesday, 23 December 2026 · 2000 to 2200\n📍 Webex\n"
+            "📘 Topics:\n• Monday, 21 December: to be announced\n• Tuesday, 22 December: Chapter 23, slides 1 to 25")
+    assert [f[:5] for f in found(week)] == [("event", "Class cancelled", "22 Dec 20:00", "22 Dec 22:00", True),
+                                            ("class", "Replacement class", "23 Dec 20:00", "23 Dec 22:00", True)]
+    assert found("Session 2026 - 2027 test on 5 January 2027")[0][4] is False
+
+
+def test_videos_and_pictures():
+    text, media = read('<p>TDM Part 1</p><div><video data-x="1"><a href="https://youtu.be/B6OFy3taIl4">B6OFy3taIl4</a></video></div>'
+                       '<p>After</p><img src="https://e/s/pluginfile.php/1/plan.jpg" alt="plan"><iframe src="https://www.youtube.com/embed/Abzzlavlr9M?si=x"></iframe>')
+    assert [(m["kind"], m["above"]) for m in media] == [("video", "TDM Part 1"), ("picture", "After"), ("video", "After")]
+    assert text.split("\n")[0] == "TDM Part 1" and "B6OFy3taIl4\n" in text + "\n" and "After" in text
+
+
+def test_text_broken_across_source_lines():
+    assert to_text("<p>Test 2 is on 31\nDecember 2026</p>") == "Test 2 is on 31 December 2026"
+    assert to_text("typed\nplainly") == "typed\nplainly"
+
+
+@pytest.mark.parametrize("title, link, kind", [
+    ("Lecture Note 5", False, "lecture"), ("EEE350 P1 Tutorial 1", False, "practice"), ("EEE350 FMS TUTORIAL1", False, "practice"),
+    ("Chapter 23 - Examples", False, "practice"), ("LISTENING SAMPLE QUESTION", False, "practice"), ("Teaching Plan", False, "info"),
+    ("Lab Demo Grouping 7Oct2026", False, "info"), ("AMPLITUDE MODULATION ASSIGNMENT INSTRUCTIONS", False, "info"), ("LATEST GROUP LIST", False, "info"),
+    ("Chapter 19 - Internet Protocol (IP)", False, "lecture"), ("SPEAKING TEST SLOTS", True, "info"), ("Video: TDM Part 1", True, "media")])
+def test_note_types(title, link, kind):
+    assert note_type(title, link) == kind
+
+
+def test_announcement_types():
+    assert about("Week 3", "Dear all,\nQuiz 1 is next week in class") == "test"
+    assert about("Announcements (ZAH)", "Dear Students,\nDemo for Open Ended lab had been conducted last week.") == "work"
+    assert about("28 September - 4 October", "Lectures this week are cancelled; no lecture.") == "class"
+    assert headline("30 November - 6 December", "Attention!!!\nRetake for Test 1: EEE350") == "Retake for Test 1: EEE350"
+    assert headline("Week 13 - 21 December to 27 December", "x y z long") == "Week 13 - 21 December to 27 December"
+    assert MEETING.search("https://usm-cmr.webex.com/usm-cmr/j.php?MTID=m7d4") and not MEETING.search("https://usm.webex.com/help")
+
+
+def test_announcements_outside_forums(usm, tmp_path):
+    usm.course_page = True
+    run.main(tmp_path)
+    d = data(tmp_path)
+    rows = {p["id"]: p for p in d["posts"] if p["kind"] == "notice"}
+    assert set(rows) == {"section:900", "note:70", "note:71", "intro:21"}
+    assert rows["section:900"]["title"] == "Retake for Quiz 1" and rows["section:900"]["about"] == "test" and rows["section:900"]["time"] == 0
+    assert rows["note:70"]["join"].startswith("https://meet.google.com/")
+    notes = {n["id"]: n for n in d["notes"]}
+    assert "note:70" not in notes and notes["note:72"]["type"] == "media"
+    assert notes["note:72"]["files"][0]["url"].startswith(usm.root + "/webservice/pluginfile.php/")
+    assert [n["title"] for n in d["notes"] if n["kind"] == "video"].count("Part 1 video") == 1
+    quiz = next(e for e in d["events"] if e.get("found") and e["title"] == "Retake for Quiz 1")
+    assert quiz["type"] == "quiz" and not quiz["all_day"] and quiz["text"] == "Venue: Seminar Room"
+    # Nothing is new until a lecturer changes the text.
+    usm.now += 100
+    run.main(tmp_path)
+    assert next(p for p in data(tmp_path)["posts"] if p["id"] == "section:900")["time"] == 0
+    usm.course_page = "changed"
+    run.main(tmp_path)
+    changed = next(p for p in data(tmp_path)["posts"] if p["id"] == "section:900")
+    assert changed["time"] > 0 and data(tmp_path)["posts"][0]["id"] == "section:900"
+    usm.broken.add("core_course_get_contents:11")
+    run.main(tmp_path)
+    assert next(p for p in data(tmp_path)["posts"] if p["id"] == "section:900")["time"] == changed["time"]

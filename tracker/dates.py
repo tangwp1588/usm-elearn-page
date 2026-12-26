@@ -16,6 +16,10 @@ _CLOCK = r"(\d{1,2})(?:[:.](\d\d))?\s*"
 _HALF = r"(a\.?m\b\.?|p\.?m\b\.?|pagi\b|petang\b|malam\b|noon\b)"
 RANGE = re.compile(r"\b" + _CLOCK + _HALF + r"?\s*(?:-|–|—|to|until|hingga)\s*" + _CLOCK + _HALF, re.I)
 SINGLE = re.compile(r"\b" + _CLOCK + _HALF, re.I)
+ARMY = re.compile(r"(?<![\d/.-])([01]\d|2[0-3])([0-5]\d)\s*(?:hrs?|hours)?\s*(?:-|–|to|hingga)\s*([01]\d|2[0-3])([0-5]\d)(?![\d/.-])")  # 1400 to 1600
+CLASS_LINE = re.compile(r"\b(face[- ]to[- ]face|f2f|online|replacement)\b", re.I)
+CANCELLED = re.compile(r"\b(cancel(l?ed)?|batal|dibatalkan)\b", re.I)
+WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad"
 DAY_CLOCK = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b(?:\s*(?:-|–|to|hingga)\s*([01]?\d|2[0-3]):([0-5]\d)\b)?")
 
 
@@ -39,6 +43,11 @@ def _times(text):
                 start -= 720
             if start >= 0:
                 return start, end if end > start else start
+    m = ARMY.search(text)
+    if m:
+        start, end = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
+        if end - start >= 30:  # not a pair of years
+            return start, end
     m = SINGLE.search(text)
     if m and (start := _minutes(*m.groups())) is not None:
         return start, start
@@ -68,3 +77,62 @@ def find(text, written):
             base = int(day.timestamp())
             return base + start * 60, base + end * 60, times is not None
     return None
+
+
+def tidy(line):
+    """The words of a line, without emoji and bullets."""
+    line = re.sub(r"[\u2190-\u2bff\ufe0f\U0001f000-\U0001faff]", " ", line)
+    return re.sub(r"\s+", " ", line).strip(" •*·|-")
+
+
+def _bare(line):
+    """What is left of a line once its date, time and weekday are taken out."""
+    for pattern in (*DATES, RANGE, ARMY, SINGLE, DAY_CLOCK, re.compile(r"\b(" + WEEKDAY + r"|date|time|tarikh|masa|day|hari)\b", re.I)):
+        line = pattern.sub(" ", line)
+    return re.sub(r"[\W_]+", " ", line).strip()
+
+
+def scan(text, written, kind_of, not_on):
+    """Every dated test, quiz or class in a text. The date, time and venue may each be on a line of their own."""
+    lines = [s.strip() for s in text.split("\n") if s.strip()]
+    dated = [find(line, written) for line in lines]
+    hits = []
+    for n, line in enumerate(lines):
+        if not dated[n]:
+            continue
+        start, end, timed = dated[n]
+        kind, title, words = kind_of(line), tidy(line), _bare(line)
+        off = CANCELLED.search(line)
+        if not kind and not off and not_on.search(line):
+            continue
+        if off and (kind or CLASS_LINE.search(line) or len(words) < 25):
+            kind, title = "event", title if re.search(r"\b(quiz|test|exam|kuiz|ujian)", line, re.I) else "Class cancelled"
+        elif CLASS_LINE.search(line) and (not kind or kind == "class" and len(words) < 30):
+            if re.search(r"\b(face[- ]to[- ]face|f2f)\b", line, re.I) and not re.search(r"replacement", line, re.I):
+                continue  # the ordinary timetable
+            kind, title = "class", "Replacement class" if re.search(r"replacement", line, re.I) else "Online class"
+        elif not kind and len(words) < 12 and not line.startswith("•"):
+            # "Date: 17 December 2026" under a heading such as "Retake for Quiz 1"
+            for above in reversed(range(max(0, n - 2), n)):
+                if dated[above] or not_on.search(lines[above]):
+                    break
+                if kind := kind_of(lines[above]):
+                    title = tidy(lines[above])
+                    break
+        if not kind:
+            continue
+        rest = []
+        for later in range(n + 1, min(n + 12, len(lines))):
+            if dated[later]:
+                break
+            rest.append(lines[later])
+        if not timed:
+            for later in rest[:2]:
+                clock = _times(later) if len(_bare(later)) < 12 else None
+                if clock:
+                    base = start
+                    start, end, timed = base + clock[0] * 60, base + clock[1] * 60, True
+                    break
+        venue = next((tidy(s) for s in rest[:4] if "\U0001f4cd" in s or re.match(r"\W*(venue|tempat|lokasi)\b", s, re.I)), "")
+        hits.append({"kind": kind, "title": title, "start": start, "end": end, "timed": timed, "venue": venue[:200], "after": "\n".join([line, *rest])})
+    return hits

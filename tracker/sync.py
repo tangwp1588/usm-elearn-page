@@ -1,4 +1,5 @@
 """Turns Moodle API replies into the lists the dashboard shows."""
+import hashlib
 import html
 import logging
 import re
@@ -18,20 +19,50 @@ TEST_WORDS = re.compile(r"\b(tests?|exams?|examination|mid[- ]?terms?|ujian|pepe
 QUIZ_WORDS = re.compile(r"\b(quiz(zes)?|kuiz)\b", re.I)
 CLASS_WORDS = re.compile(r"\b(online class|class|lecture|tutorial|kelas|kuliah|webex|zoom|google meet|(ms|microsoft) teams)\b", re.I)
 NOT_ON = re.compile(r"\b(no (online )?(class|lecture|tutorial|test|quiz)|cancel(l?ed)?|break|holiday|cuti|batal|tiada)\b", re.I)
+WORK_WORDS = re.compile(r"\b(assignments?|(mini)?[- ]?projects?|submi(t|ssions?)|reports?|demo|tugasan|projek)\b", re.I)
+# Lecturers also announce things in activities that are only a box of text.
+TEXT_MODULES = {"page", "lesson", "feedback", "choice", "questionnaire", "survey"}
+MEETING = re.compile(r"https?://[^\s<>()]*(?:webex\.com/(?:[^\s<>()]*(?:MTID|/join/)|meet/)|zoom\.us/|zoom\.com/|meet\.google|teams\.microsoft|teams\.live)[^\s<>()]*", re.I)
+VIDEO = re.compile(r"youtube\.com/(?:watch|embed|live|shorts)|youtu\.be/|vimeo\.com/|embed\.ted\.com/|webex\.com/\S*(?:recording|[lr][ds]r\.php)|\.(?:mp4|m4v|webm|mov)(?:\?|$)", re.I)
+PRACTICE = re.compile(r"\b(tutorial|exercise|example|sample|question|answer|solution|past (year|paper)|listening|latihan)s?\d*\b", re.I)
+INFO = re.compile(r"\b(plans?|planning|schedule|briefing|guide(line)?s?|guidance|rubrics?|instructions?|group(s|ing| list)|name list|slots?|attendance|"
+                  r"template|assignments?|(mini)?[- ]?projects?|portal|manual|how to use|experiments?|IP sem|career sharing|syllabus|marks?|results?)\b", re.I)
+WEEK_NAME = re.compile(r"^(general|topic \d+|\d{1,2} [a-z]+ - \d{1,2} [a-z]+)$", re.I)
+GREETING = re.compile(r"^(dear\b.{0,30}|hi\b.{0,20}|attention\W*|week\W*\d+\W*|assalam.{0,40}|salam.{0,30})$", re.I)
 
 
 class _Text(HTMLParser):
-    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+    BLOCK = {"p", "div", "br", "li", "tr", "td", "h1", "h2", "h3", "h4", "h5", "h6"}
 
-    def __init__(self):
+    def __init__(self, breaks):
         super().__init__(convert_charrefs=True)
+        self.breaks = breaks  # a message typed without any formatting keeps its own line breaks
         self.out, self.skip, self.href, self.label = [], 0, None, ""
+        self.video, self.media = 0, []  # {"kind", "url", "title"}
+
+    def _media(self, kind, url, title=""):
+        if url.startswith("http") and url not in [m["url"] for m in self.media]:
+            before = [line.strip() for line in "".join(self.out).split("\n") if line.strip()]
+            self.media.append({"kind": kind, "url": url, "title": title, "above": before[-1] if before else ""})
+            if kind == "video" and "/pluginfile.php/" not in url:
+                self.out.append(f"\n{url}\n")
 
     def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
         if tag in ("script", "style"):
             self.skip += 1
+        elif tag == "video":
+            self.video += 1
+        elif tag in ("source", "iframe") and VIDEO.search(attrs.get("src") or ""):
+            self._media("video", attrs["src"], attrs.get("title") or "")
+        elif tag == "img" and "/pluginfile.php/" in (attrs.get("src") or ""):
+            self._media("picture", attrs["src"], attrs.get("alt") or "")
         elif tag == "a":
-            self.href, self.label = dict(attrs).get("href"), ""
+            self.href, self.label = attrs.get("href"), ""
+            if self.href and VIDEO.search(self.href):
+                self._media("video", self.href)
+                self.href = None
+                self.video += 0.5  # its label is only the video's address again
         elif tag == "li":
             self.out.append("\n• ")
         elif tag in self.BLOCK:
@@ -40,27 +71,36 @@ class _Text(HTMLParser):
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
             self.skip = max(0, self.skip - 1)
+        elif tag == "video":
+            self.video = 0
         elif tag == "a":
             # Keep a link's address when its label hides it ("click here").
             if self.href and self.href.startswith("http") and self.href.strip() != self.label.strip():
                 self.out.append(f" ({self.href.strip()})")
             self.href = None
+            self.video = int(self.video)
         elif tag in self.BLOCK:
             self.out.append("\n")
 
     def handle_data(self, data):
-        if not self.skip:
-            self.out.append(data)
+        if not self.skip and not self.video:
+            self.out.append(data if self.breaks else data.replace("\n", " "))
             self.label += data
 
 
-def to_text(markup):
-    p = _Text()
-    p.feed(markup or "")
+def read(markup):
+    """(text, media) of a piece of HTML."""
+    markup = markup or ""
+    p = _Text("<" not in markup)
+    p.feed(markup)
     p.close()
     text = re.sub(r"[ \t\r\xa0]+", " ", "".join(p.out))
     text = re.sub(r"\n\s*\n\s*", "\n\n", re.sub(r" ?\n ?", "\n", text))
-    return re.sub(r"\n+• ", "\n• ", text).strip()
+    return re.sub(r"\n+• ", "\n• ", text).strip(), p.media
+
+
+def to_text(markup):
+    return read(markup)[0]
 
 
 def plain(name):
@@ -93,12 +133,46 @@ def kind_from_words(title, default):
     return default
 
 
+def about(title, text):
+    """What an announcement is about, from the first line that says so."""
+    for line in [title, *text.split("\n")]:
+        for kind, words in (("test", QUIZ_WORDS), ("test", TEST_WORDS), ("class", CLASS_WORDS), ("class", dates.CLASS_LINE), ("work", WORK_WORDS)):
+            if words.search(line):
+                return kind
+    return "other"
+
+
+def note_type(title, link):
+    if PRACTICE.search(title):
+        return "practice"
+    if INFO.search(title):
+        return "info"
+    return "media" if link else "lecture"
+
+
+def headline(name, text):
+    """A week's own name says little, so use the first thing the lecturer wrote there."""
+    if not WEEK_NAME.match(name):
+        return name
+    for line in text.split("\n"):
+        line = dates.tidy(line)
+        if len(line) > 5 and not GREETING.match(line) and not line.startswith("http"):
+            return line if len(line) <= 90 else line[:88].rsplit(" ", 1)[0] + "…"
+    return name
+
+
+def video_key(url):
+    m = re.search(r"(?:v=|youtu\.be/|/embed/|/live/|/shorts/)([\w-]{11})(?:\W|$)", url)
+    return m[1] if m else url.split("?")[0]
+
+
 class Syncer:
     """One refresh. A part that fails keeps its previous data and is reported, not dropped."""
 
     def __init__(self, api, previous, now=None):
         self.api, self.prev, self.now = api, previous or {}, int(now or time.time())
         self.failed, self.problems, self.found = set(), [], []
+        self.notices = []  # announcements written outside the forums
         self.registers, self.sessions = {}, []  # attendance activities, and their dated sessions
 
     def _try(self, src, label, fn):
@@ -135,8 +209,9 @@ class Syncer:
         if ids:
             # Three at a time: quick, without hammering the university server.
             with ThreadPoolExecutor(3) as self.pool:
-                out["posts"] = self._keep_old("posts", self._posts(ids))
+                posts = self._posts(ids)
                 out["notes"] = self._keep_old("notes", self._notes(ids))
+                out["posts"] = self._keep_old("posts", posts + self.notices)
                 out["work"] = self._keep_old("work", self._assignments(ids) + self._quizzes(ids))
                 out["events"] = self._keep_old("events", self._with_found(self._calendar(ids), out["work"]))
                 out["attendance"] = self._keep_old("attendance", self._attendance())
@@ -157,8 +232,21 @@ class Syncer:
                 known[item["id"]] = 0 if baseline else self.now
             item["found"] = known[item["id"]]
             item["time"] = max(item["time"], item["found"])
-        for key in ("posts", "notes"):
-            out[key].sort(key=lambda i: i["time"], reverse=True)
+        # Moodle gives no date for text on the course page, so remember when the text last changed.
+        before, texts = self.prev.get("texts", {}) if not first_ever else {}, {}
+        for item in out["posts"]:
+            if item["kind"] != "notice":
+                item["order"] = item["time"]
+                continue
+            mark = hashlib.sha256(" ".join((item["title"] + item["text"]).split()).encode()).hexdigest()[:12]
+            old = before.get(item["id"])
+            baseline = first_ever or "texts" not in self.prev or item["course"] not in old_courses
+            texts[item["id"]] = old if old and old[0] == mark else [mark, 0 if baseline else self.now]
+            item["time"] = max(item["time"], texts[item["id"]][1])
+            item["order"] = item["time"] or (item["week"] if item["week"] <= self.now else 0)
+        out["texts"] = texts
+        out["posts"].sort(key=lambda i: i["order"], reverse=True)
+        out["notes"].sort(key=lambda i: i["time"], reverse=True)
         out["first_seen"] = known
 
     # ------------------------------------------------------------ posts
@@ -166,11 +254,17 @@ class Syncer:
     def _posts(self, ids):
         forums = self._try("forums", "Posts", lambda: self.api.call("mod_forum_get_forums_by_courses", courseids=ids))
         if forums is None:
-            self.failed |= {i["src"] for i in self.prev.get("posts", [])}
+            self.failed |= {i["src"] for i in self.prev.get("posts", []) if i["src"].startswith("forum:")}
             return []
         staff = self._lecturers(ids)
 
         def one(f):
+            intro, media = read(f.get("intro"))
+            intro = re.sub(r"^General news and announcements( \(https?://[^\s)]+\))?", "", intro).strip()
+            if f.get("type") == "news" and len(intro) > 15:
+                self._notice(f"intro:{f['id']}", f"forum:{f['id']}", f["course"], plain(f["name"]), intro, media, "",
+                             f"{self.api.root}/mod/forum/view.php?id={f['cmid']}")
+
             def fetch():
                 got = self.api.call("mod_forum_get_forum_discussions", forumid=f["id"], page=0, perpage=50)
                 return self._forum(f, got["discussions"], staff.get(f["course"], set()))
@@ -207,7 +301,7 @@ class Syncer:
         if not (posts or intro or discussions):
             return []
         return [{"id": f"forum:{forum['id']}", "src": f"forum:{forum['id']}", "kind": "forum", "course": forum["course"],
-                 "title": plain(forum["name"]), "text": intro[:6000], "topics": forum.get("numdiscussions") or len(discussions),
+                 "title": plain(forum["name"]), "text": intro[:6000], "about": "other", "topics": forum.get("numdiscussions") or len(discussions),
                  "time": max([forum.get("timemodified") or 0] + [p["time"] for p in posts]), "posts": posts[:5],
                  "files": [], "url": f"{self.api.root}/mod/forum/view.php?id={forum['cmid']}"}]
 
@@ -215,13 +309,34 @@ class Syncer:
 
     def _look_for_date(self, text, written, item_id, src, course, url, where):
         """A test, quiz or class that a lecturer only wrote about, rather than adding it to eLearn's calendar."""
-        for n, line in enumerate(text.split("\n")):
-            kind = kind_from_words(line, None)
-            when = kind and dates.find(line, written or self.now)
-            if when and when[1] >= self.now - 14 * DAY:
-                self.found.append({"id": f"found:{item_id}:{n}", "src": src, "type": kind, "title": line.strip()[:140],
-                                   "course": course, "start": when[0], "end": when[1], "all_day": not when[2],
-                                   "text": "", "join": None, "url": url, "found": where})
+        for n, hit in enumerate(dates.scan(text, written or self.now, lambda line: kind_from_words(line, None), NOT_ON)):
+            if hit["end"] >= self.now - 14 * DAY:
+                join = MEETING.search(hit["after"])
+                self.found.append({"id": f"found:{item_id}:{n}", "src": src, "type": hit["kind"], "title": hit["title"][:140],
+                                   "course": course, "start": hit["start"], "end": hit["end"], "all_day": not hit["timed"],
+                                   "text": hit["venue"], "join": join.group(0) if join else None, "url": url, "found": where})
+
+    # ------------------------------------------------------------ announcements outside the forums
+
+    def _notice(self, item_id, src, course, title, text, media, where, url, time=0, week=0):
+        self._look_for_date(title + "\n" + text, time or min(week or self.now, self.now), item_id, src, course, url, "an announcement")
+        meeting = MEETING.search(text)
+        self.notices.append({"id": item_id, "src": src, "kind": "notice", "course": course, "title": title, "text": text[:6000],
+                             "about": about(title, text), "author": "", "where": where if where != title else "", "time": time, "week": week,
+                             "join": meeting.group(0) if meeting else None, "reply_by": "", "url": url,
+                             "files": [{"name": "Picture: " + (m["title"] or "open"), "url": self._file(m["url"])} for m in media if m["kind"] == "picture"]})
+
+    def _file(self, url):
+        """The form of a file's address that opens with the student's file key."""
+        return url.replace(self.api.root + "/pluginfile.php/", self.api.root + "/webservice/pluginfile.php/")
+
+    def _week(self, name):
+        """When a week section such as '21 December - 27 December' starts. The year is left out, so take the nearest."""
+        found = dates.find(name, self.now)
+        if not found:
+            return 0
+        start = found[0]
+        return start - 365 * DAY if start > self.now + 183 * DAY else start
 
     def _with_found(self, events, work):
         """Add what was found, unless eLearn already lists the same kind of thing for that course and day."""
@@ -251,7 +366,7 @@ class Syncer:
                                 forum["course"], url, "a post")
         written = max(d["created"], d.get("modified") or 0) if started else 0
         return {"id": f"post:{d['discussion']}", "src": f"forum:{forum['id']}", "kind": "post", "course": forum["course"],
-                "title": title, "text": text, "author": plain(d.get("userfullname")) if started else "",
+                "title": title, "text": text, "about": about(title, text), "author": plain(d.get("userfullname")) if started else "",
                 "time": max(written, d["timemodified"]) if answered else written,
                 "reply_by": plain(d.get("usermodifiedfullname")) if answered else "",
                 "files": [{"name": a["filename"], "url": a["fileurl"]} for a in d.get("attachments") or []] if started else [],
@@ -265,35 +380,73 @@ class Syncer:
         return [n for batch in self.pool.map(one, ids) for n in batch]
 
     def _course_notes(self, cid):
-        notes = []
-        for section in self.api.call("core_course_get_contents", courseid=cid):
+        src, home, notes, videos = f"contents:{cid}", f"{self.api.root}/course/view.php?id={cid}", [], []
+        sections = self.api.call("core_course_get_contents", courseid=cid)
+        # A subsection belongs to the week it sits in.
+        inside = {m.get("instance"): plain(s.get("name")) for s in sections for m in s.get("modules", []) if m["modname"] == "subsection"}
+        for section in sections:
+            if section.get("uservisible") is False:
+                continue
+            name = plain(section.get("name"))
+            parent = inside.get(section.get("itemid")) if section.get("component") == "mod_subsection" else None
+            week = self._week(name) or self._week(parent or "")
+
+            def note(item_id, title, kind, url, time=0, files=(), link=None, text="", type=None):
+                notes.append({"id": item_id, "src": src, "course": cid, "title": title, "section": parent or name, "kind": kind, "time": time,
+                              "files": list(files), "external": link if link and link.startswith("http") else None, "url": url,
+                              "type": type or note_type(title, kind in ("url", "video", "picture")), "text": text[:3000]})
+
+            def keep_videos(item_id, media, title, url, text=""):
+                for n, m in enumerate(m for m in media if m["kind"] == "video"):
+                    own = "/pluginfile.php/" in m["url"]
+                    label = title or dates.tidy(m["above"]).rstrip(":") or m["title"]
+                    videos.append((video_key(m["url"]), lambda i=f"{item_id}:{n}" if n else item_id, m=m, own=own, label=label: note(
+                        i, label or f"Video from {parent or name}", "video", url, link=None if own else m["url"], text=text, type="media",
+                        files=[{"name": "Watch", "url": self._file(m["url"]), "size": 0}] if own else [])))
+
+            text, media = read(section.get("summary"))
+            url = f"{self.api.root}/course/section.php?id={section['id']}"
+            keep_videos(f"video:section:{section['id']}", media, "", url)
+            labels = {m["above"] for m in media if m["kind"] == "video"} | {m["url"] for m in media}
+            said = "\n".join(line for line in text.split("\n") if line.strip() not in labels).strip()
+            if len(said) > 15 or any(m["kind"] == "picture" for m in media):
+                self._notice(f"section:{section['id']}", src, cid, headline(name, said), said, media, parent or name, url, week=week)
+
             for m in section.get("modules", []):
                 if m.get("uservisible") is False:
                     continue
-                contents = m.get("contents") or []
-                times = [t for c in contents for t in (c.get("timemodified"), c.get("timecreated")) if t]
-                if m["modname"] in NOTE_MODULES or m["modname"] == "label":
-                    label = m["modname"] == "label"
-                    self._look_for_date(to_text(m.get("description")) if label else plain(m["name"]), max(times, default=0),
-                                        f"module:{m['id']}", f"contents:{cid}", cid,
-                                        m.get("url") or f"{self.api.root}/course/view.php?id={cid}",
-                                        "the course page" if label else "a note title")
-                if m["modname"] == "attendance":
-                    self.registers[m.get("instance")] = {"id": m["id"], "course": cid, "title": plain(m["name"]),
-                                                         "url": m.get("url") or f"{self.api.root}/mod/attendance/view.php?id={m['id']}"}
-                if m["modname"] not in NOTE_MODULES:
-                    continue
-                files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0}
-                         for c in contents if c.get("type") == "file" and c.get("fileurl")
-                         and not c.get("isexternalfile")]
-                if m["modname"] not in ("resource", "folder"):
-                    files = []  # pages and books are meant to be read on eLearn
+                kind, title, item_id = m["modname"], plain(m["name"]), f"note:{m['id']}"
+                contents, url = m.get("contents") or [], m.get("url") or home
+                times = max([t for c in contents for t in (c.get("timemodified"), c.get("timecreated")) if t], default=0)
+                text, media = read(m.get("description"))
                 link = next((c.get("fileurl") for c in contents if c.get("type") == "url"), None)
-                notes.append({"id": f"note:{m['id']}", "src": f"contents:{cid}", "course": cid,
-                              "title": plain(m["name"]), "section": plain(section.get("name")), "kind": m["modname"],
-                              "time": max(times, default=0), "files": files,
-                              "external": link if link and link.startswith("http") else None,
-                              "url": m.get("url") or f"{self.api.root}/course/view.php?id={cid}"})
+                if kind == "attendance":
+                    self.registers[m.get("instance")] = {"id": m["id"], "course": cid, "title": title,
+                                                         "url": m.get("url") or f"{self.api.root}/mod/attendance/view.php?id={m['id']}"}
+                elif kind == "label":
+                    title = "" if title.lower() in ("text and media area", "label") else title.rstrip(".")
+                    if any(x["kind"] == "video" for x in media):
+                        keep_videos(item_id, media, title or next((x["title"] for x in media if x["title"] and "player" not in x["title"]), ""), url, text)
+                    elif len(text) > 15:
+                        self._notice(item_id, src, cid, title or headline("General", text), text, media, parent or name, url, week=week)
+                    elif media:
+                        note(item_id, title or f"Picture from {parent or name}", "picture", url, type="media",
+                             files=[{"name": x["title"] or "Picture", "url": self._file(x["url"]), "size": 0} for x in media])
+                elif len(text) > 15 and (kind in TEXT_MODULES or kind == "url" and MEETING.search(link or "")):
+                    self._notice(item_id, src, cid, title, text, media, parent or name, url, time=times, week=week)
+                elif kind in NOTE_MODULES:
+                    self._look_for_date(title + "\n" + text, times, f"module:{m['id']}", src, cid, url, "a note")
+                    files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0} for c in contents
+                             if c.get("type") == "file" and c.get("fileurl") and not c.get("isexternalfile")]
+                    # Pages and books are meant to be read on eLearn.
+                    note(item_id, title, kind, url, times, files if kind in ("resource", "folder") else [], link, text)
+                    if kind == "url" and link:
+                        videos.insert(0, (video_key(link), None))
+        listed = set()
+        for key, add in videos:  # a video that is also in the course as a link is listed once
+            if key not in listed and add:
+                add()
+            listed.add(key)
         return notes
 
     # ------------------------------------------------------------ submissions
@@ -409,7 +562,7 @@ class Syncer:
             else:
                 kind = kind_from_words(title, "event")
             text = to_text(e.get("description"))
-            link = re.search(r"https?://[^\s<>()]*(?:webex|zoom|meet\.google|teams\.microsoft|teams\.live)[^\s<>()]*", text)
+            link = MEETING.search(text)
             cid = e.get("courseid")
             event = {"id": f"event:{e['id']}", "src": "calendar", "type": kind, "title": title,
                         "course": cid if cid in self.courses else None, "start": e["timestart"],
