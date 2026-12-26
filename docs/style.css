@@ -74,6 +74,7 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:44px 
 .tabs button{min-height:38px;padding:0 14px;border-radius:19px}
 .tabs button[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
 details summary{cursor:pointer;color:var(--link);font-size:15px}
+.reply{margin-top:10px;padding-left:16px}
 .more{margin-top:12px}
 #qr{display:block;width:min(300px,100%);height:auto;margin:16px auto}
 #phoneDialog p{margin-top:8px}

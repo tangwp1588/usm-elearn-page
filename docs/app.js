@@ -59,7 +59,9 @@ const code = i => i.course == null || i.course === "" ? "" :
   typeof i.course === "string" ? i.course : ((state.data.courses || []).find(c => c.id === i.course) || {}).code || "";
 const chosen = i => !$("course").value || code(i) === $("course").value;
 
+const doneKey = w => `${state.data.site}|${w.id}`;
 function progress(w) {
+  if (w.status !== "submitted" && !w.graded && state.done.includes(doneKey(w))) return {tab: "done", cls: "good", text: "Marked done"};
   const over = w.cutoff && w.cutoff < now(), late = w.due && w.due < now();
   if (w.status === "submitted") return {tab: "done", cls: "good", text: w.graded ? "Graded" : w.type === "assignment" ? "Submitted" : "Done"};
   if (w.graded) return {tab: "done", cls: "good", text: "Graded"};
@@ -136,7 +138,7 @@ function drawTimeline() {
 
 function drawWork() {
   const all = (state.data.work || []).filter(chosen).map(w => ({w, p: progress(w)}));
-  const tabs = {todo: "To do", done: "Submitted", missed: "Missed"};
+  const tabs = {todo: "To do", done: "Done", missed: "Missed"};
   $("tabs").replaceChildren(...Object.entries(tabs).map(([k, label]) => h("button", {"aria-pressed": String(tab === k),
     onclick: () => { tab = k; limits.work = 8; draw(); }}, `${label} ${all.filter(x => x.p.tab === k).length}`)));
   const rows = all.filter(x => x.p.tab === tab).sort((a, b) => tab === "todo" ? (a.w.due || 1e12) - (b.w.due || 1e12)
@@ -145,8 +147,10 @@ function drawWork() {
     h("div", {className: "split"}, h("p", {className: "title"}, link(page(w.url), w.title)), h("span", {className: `state ${p.cls}`}, p.text)),
     h("p", {className: "meta"}, [code(w), w.type !== "assignment" && KIND[w.type],
       w.submitted_at ? `submitted ${when(w.submitted_at)}` : w.opens > now() ? `opens ${when(w.opens)}` : null,
-      !w.submitted_at && (w.due ? `${w.type === "assignment" ? "due" : "closes"} ${when(w.due)}${midnight(w.due)}` : "no due date"), w.grade && `grade ${w.grade}`].filter(Boolean).join(" · "))),
-    {todo: "Nothing left to submit.", done: "Nothing submitted yet.", missed: "Nothing missed."}[tab]);
+      !w.submitted_at && (w.due ? `${w.type === "assignment" ? "due" : "closes"} ${when(w.due)}${midnight(w.due)}` : "no due date"), w.grade && `grade ${w.grade}`].filter(Boolean).join(" · ")),
+    ["Overdue", "Missed", "Marked done"].includes(p.text) && h("div", {className: "links"},
+      h("button", {onclick: ev => markDone(ev.target, w, p.text !== "Marked done")}, p.text === "Marked done" ? "Undo" : "Mark as done"))),
+    {todo: "Nothing left to submit.", done: "Nothing done yet.", missed: "Nothing missed."}[tab]);
 }
 
 function list(id, rows, draw1, empty) {
@@ -156,13 +160,21 @@ function list(id, rows, draw1, empty) {
 const isNew = i => Math.max(i.time, i.found || 0) > now() - 2 * DAY && h("span", {className: "new"}, "New");
 const files = i => i.files.map(f => link(fileUrl(f.url), f.name));
 
+function postText(p, label) {
+  return p.text && h("details", {open: opened.has(p.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](p.id)},
+    h("summary", null, label), h("p", {className: "text"}, linkify(p.text)));
+}
+const byline = p => p.reply_by ? `reply from ${p.reply_by}` : p.author;
 function drawPosts() {
-  list("posts", (state.data.posts || []).filter(chosen), p => h("div", {className: "row"},
+  list("posts", (state.data.posts || []).filter(p => p.kind && chosen(p)), p => h("div", {className: "row"},
     h("p", {className: "title"}, link(page(p.url), p.title), isNew(p)),
-    h("p", {className: "meta"}, [code(p), p.reply_by ? `reply from ${p.reply_by}` : p.author, when(p.time)].filter(Boolean).join(" · ")),
-    p.text && h("details", {open: opened.has(p.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](p.id)},
-      h("summary", null, "Read post"), h("p", {className: "text"}, linkify(p.text))),
-    p.files.length > 0 && h("div", {className: "links"}, files(p))), "No posts in your courses yet.");
+    h("p", {className: "meta"}, [code(p), p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p),
+      p.time ? when(p.time) : null].filter(Boolean).join(" · ")),
+    postText(p, p.kind === "forum" ? "Read instructions" : "Read post"),
+    p.files.length > 0 && h("div", {className: "links"}, files(p)),
+    (p.posts || []).map(q => h("div", {className: "reply"}, h("p", null, link(page(q.url), q.title)),
+      h("p", {className: "meta"}, `${byline(q)} · ${when(q.time)}`), postText(q, "Read post"),
+      q.files.length > 0 && h("div", {className: "links"}, files(q))))), "No posts from your lecturers yet.");
 }
 
 function drawNotes() {
@@ -226,15 +238,23 @@ const decode = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/
 const encode = s => btoa(Array.from(new TextEncoder().encode(s), b => String.fromCharCode(b)).join(""));
 
 // Change your own events on top of the newest copy, so the phone and laptop never overwrite each other.
-async function change(edit) {
-  for (let n = 0; ; n++) {
-    const file = await github("/contents/my-events.json", {missing: null});
-    const next = edit(file ? events(JSON.parse(decode(file.content))) : []);
-    try {
-      await github("/contents/my-events.json", {method: "PUT", body: {message: "Update my events", sha: file ? file.sha : undefined, content: encode(JSON.stringify(next, null, 1))}});
-      state.mine = next; keep(); draw(); return;
-    } catch (e) { if (![409, 422].includes(e.status) || n > 3) throw e; }
-  }
+const FILES = {mine: ["my-events", events], done: ["done", list => (Array.isArray(list) ? list : []).filter(k => typeof k === "string")]};
+let queue = Promise.resolve(), writes = 0;
+function change(what, edit) {
+  const [name, clean] = FILES[what], path = `/contents/${name}.json`;
+  // One save at a time from this device, so quick taps don't trip over each other.
+  const job = queue.then(async () => {
+    for (let n = 0; ; n++) {
+      const file = await github(path, {missing: null});
+      const next = edit(file ? clean(JSON.parse(decode(file.content))) : []);
+      try {
+        await github(path, {method: "PUT", body: {message: `Update ${name}`, sha: file ? file.sha : undefined, content: encode(JSON.stringify(next, null, 1))}});
+        writes++; state[what] = next; keep(); draw(); return;
+      } catch (e) { if (![409, 422].includes(e.status) || n > 3) throw e; }
+    }
+  });
+  queue = job.catch(() => {});
+  return job;
 }
 const keep = () => { try { localStorage.setItem("copy", JSON.stringify(state)); } catch { /* storage full: only offline viewing is lost */ } };
 
@@ -243,9 +263,11 @@ async function load() {
   try {
     // The repository itself first: a private repository a key cannot see looks the same as a missing file.
     if (!state) await github("");
-    const [data, mine, status] = await Promise.all(["elearn", "my-events", "status"].map(f =>
-      github(`/contents/${f}.json`, {raw: true, missing: f === "my-events" ? [] : {}})));
-    const fresh = {data, mine: events(mine), status}, text = JSON.stringify(fresh) + Math.floor(now() / 60) + running;
+    const before = writes;
+    const [data, status, mine, done] = await Promise.all(["elearn", "status", "my-events", "done"].map(f =>
+      github(`/contents/${f}.json`, {raw: true, missing: {}})));
+    if (writes !== before) return; // something was saved meanwhile, so this copy is already old
+    const fresh = {data, status, mine: FILES.mine[1](mine), done: FILES.done[1](done)}, text = JSON.stringify(fresh) + Math.floor(now() / 60) + running;
     offline = false;
     if (text === last) return;
     // Don't redraw under someone who is picking a course.
@@ -274,8 +296,14 @@ async function watch(before, since) {
   timer = setTimeout(() => watch(before, since), 6000);
 }
 
+async function markDone(button, w, done) {
+  const key = doneKey(w); button.disabled = true;
+  // Marks from earlier academic years are dropped, because eLearn starts again each year.
+  try { await change("done", list => [...list.filter(k => k !== key && k.startsWith(state.data.site + "|")), ...(done ? [key] : [])]); }
+  catch (e) { notice(e.message); button.disabled = false; }
+}
 async function toggleDone(i) {
-  try { await change(list => list.map(e => e.id === i.id ? {...e, done: !i.done} : e)); } catch (e) { notice(e.message); }
+  try { await change("mine", list => list.map(e => e.id === i.id ? {...e, done: !i.done} : e)); } catch (e) { notice(e.message); }
 }
 
 function editEvent(e) {
@@ -303,7 +331,7 @@ $("eventForm").addEventListener("submit", async ev => {
     if (start + minutes * 60 < now()) throw new Error("That time has already passed. Check the date.");
     const e = {id: editing ? editing.id : "mine:" + crypto.randomUUID(), type: document.querySelector("input[name=type]:checked").value,
       title: $("evTitle").value.trim(), course: $("evCourse").value, start, end: start + minutes * 60, text: $("evText").value.trim(), done: editing ? editing.done : false};
-    await change(list => [...list.filter(x => x.id !== e.id), e]);
+    await change("mine", list => [...list.filter(x => x.id !== e.id), e]);
     $("eventDialog").close();
   } catch (e) { eventError(e); }
   $("eventSave").disabled = false;
@@ -312,7 +340,7 @@ function eventError(e) { $("eventError").textContent = e.message; $("eventError"
 $("eventDelete").addEventListener("click", async () => {
   if (!confirm(`Delete "${editing.title}"?`)) return;
   const id = editing.id;
-  try { await change(list => list.filter(x => x.id !== id)); $("eventDialog").close(); } catch (e) { eventError(e); }
+  try { await change("mine", list => list.filter(x => x.id !== id)); $("eventDialog").close(); } catch (e) { eventError(e); }
 });
 $("eventCancel").addEventListener("click", () => $("eventDialog").close());
 $("add").addEventListener("click", () => editEvent());
@@ -360,7 +388,7 @@ $("homeHint").hidden = !navigator.standalone;
 $("repoName").textContent = `${OWNER}/usm-elearn-tracker`;
 if (token) {
   try { state = JSON.parse(localStorage.getItem("copy")); } catch { state = null; }
-  if (state) show();
+  if (state) { state.done = state.done || []; show(); }
 } else connect();
 load();
 setInterval(() => document.hidden || load(), 60000);

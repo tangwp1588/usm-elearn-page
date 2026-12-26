@@ -102,7 +102,8 @@ class Syncer:
 
     def _keep_old(self, key, fresh):
         seen = {i["id"] for i in fresh}
-        return fresh + [i for i in self.prev.get(key, []) if i.get("src") in self.failed and i["id"] not in seen]
+        return fresh + [i for i in self.prev.get(key, []) if i.get("src") in self.failed and i["id"] not in seen
+                        and (key != "posts" or "kind" in i)]
 
     def run(self):
         info = self.api.call("core_webservice_get_site_info")
@@ -134,13 +135,13 @@ class Syncer:
         known = {} if first_ever else dict(self.prev.get("first_seen", {}))
         # Courses joined after the first refresh start with everything 'old', like the first refresh does.
         old_courses = {c["id"] for c in self.prev.get("courses", [])}
+        for item in out["notes"]:
+            if item["id"] not in known:
+                baseline = first_ever or item["course"] not in old_courses
+                known[item["id"]] = 0 if baseline else self.now
+            item["found"] = known[item["id"]]
+            item["time"] = max(item["time"], item["found"])
         for key in ("posts", "notes"):
-            for item in out[key]:
-                if item["id"] not in known:
-                    baseline = first_ever or item["course"] not in old_courses
-                    known[item["id"]] = 0 if baseline else self.now
-                item["time"] = max(item["time"], known[item["id"]]) if key == "notes" else item["time"]
-                item["found"] = known[item["id"]]
             out[key].sort(key=lambda i: i["time"], reverse=True)
         out["first_seen"] = known
 
@@ -151,13 +152,48 @@ class Syncer:
         if forums is None:
             self.failed |= {i["src"] for i in self.prev.get("posts", [])}
             return []
+        staff = self._lecturers(ids)
 
         def one(f):
             def fetch():
-                got = self.api.call("mod_forum_get_forum_discussions", forumid=f["id"], page=0, perpage=10)
-                return [self._post(f, d) for d in got["discussions"]]
+                got = self.api.call("mod_forum_get_forum_discussions", forumid=f["id"], page=0, perpage=50)
+                return self._forum(f, got["discussions"], staff.get(f["course"], set()))
             return self._try(f"forum:{f['id']}", f"Posts in {self._code(f['course'])}", fetch) or []
         return [p for batch in self.pool.map(one, forums) for p in batch]
+
+    def _lecturers(self, ids):
+        """{course id: ids of its lecturers}"""
+        got = self._try("lecturers", "Lecturer list", lambda: self.api.call(
+            "core_course_get_courses_by_field", field="ids", value=",".join(map(str, ids)))["courses"])
+        staff = {c["id"]: {p["id"] for p in c.get("contacts") or []} for c in got or []}
+
+        def by_role(cid):
+            def fetch():
+                people = self.api.call("core_enrol_get_enrolled_users", courseid=cid,
+                                       options=[{"name": "userfields", "value": "id,roles"}])
+                return {p["id"] for p in people if any("teacher" in r["shortname"] for r in p.get("roles") or [])}
+            try:
+                return cid, fetch()
+            except (ApiError, KeyError, TypeError):
+                return cid, set()  # some courses hide their participants; announcements still work
+        staff.update(self.pool.map(by_role, [c for c in ids if not staff.get(c)]))
+        log.info("refresh: lecturers known in %d of %d courses", sum(1 for c in ids if staff.get(c)), len(ids))
+        return staff
+
+    def _forum(self, forum, discussions, staff):
+        """Announcements one by one; a discussion forum as a single row holding only what lecturers wrote."""
+        official = forum.get("type") == "news"  # students cannot start topics there
+        posts = [p for d in discussions if (p := self._post(forum, d, official, staff))]
+        posts.sort(key=lambda p: p["time"], reverse=True)
+        if official:
+            return posts
+        intro = to_text(forum.get("intro"))
+        if not (posts or intro or discussions):
+            return []
+        return [{"id": f"forum:{forum['id']}", "src": f"forum:{forum['id']}", "kind": "forum", "course": forum["course"],
+                 "title": plain(forum["name"]), "text": intro[:6000], "topics": forum.get("numdiscussions") or len(discussions),
+                 "time": max([forum.get("timemodified") or 0] + [p["time"] for p in posts]), "posts": posts[:5],
+                 "files": [], "url": f"{self.api.root}/mod/forum/view.php?id={forum['cmid']}"}]
 
     # ------------------------------------------------------------ dates typed into titles and posts
 
@@ -187,19 +223,22 @@ class Syncer:
     def _code(self, course_id):
         return self.courses.get(course_id, {}).get("code", "a course")
 
-    def _post(self, forum, d):
+    def _post(self, forum, d, official, staff):
+        started = official or d.get("userid") in staff
+        answered = d.get("numreplies", 0) > 0 and d.get("usermodified") in staff
+        if not started and not answered:
+            return None
         url = f"{self.api.root}/mod/forum/discuss.php?d={d['discussion']}"
-        if forum.get("type") == "news":  # only lecturers can post there
-            self._look_for_date(plain(d.get("name") or d["subject"]) + "\n" + to_text(d["message"]), d["created"],
-                                f"post:{d['discussion']}", f"forum:{forum['id']}", forum["course"], url, "a post")
-        replied = d.get("numreplies", 0) > 0 and d["timemodified"] > d["created"] + 60
-        return {"id": f"post:{d['discussion']}", "src": f"forum:{forum['id']}", "course": forum["course"],
-                "forum": plain(forum["name"]), "official": forum.get("type") == "news",
-                "title": plain(d.get("name") or d["subject"]), "text": to_text(d["message"])[:6000],
-                "author": plain(d.get("userfullname")), "time": max(d["created"], d["timemodified"]),
-                "reply_by": plain(d.get("usermodifiedfullname")) if replied else "",
-                "replies": d.get("numreplies", 0),
-                "files": [{"name": a["filename"], "url": a["fileurl"]} for a in d.get("attachments") or []],
+        title, text = plain(d.get("name") or d["subject"]), to_text(d["message"])[:6000] if started else ""
+        if started:
+            self._look_for_date(title + "\n" + text, d["created"], f"post:{d['discussion']}", f"forum:{forum['id']}",
+                                forum["course"], url, "a post")
+        written = max(d["created"], d.get("modified") or 0) if started else 0
+        return {"id": f"post:{d['discussion']}", "src": f"forum:{forum['id']}", "kind": "post", "course": forum["course"],
+                "title": title, "text": text, "author": plain(d.get("userfullname")) if started else "",
+                "time": max(written, d["timemodified"]) if answered else written,
+                "reply_by": plain(d.get("usermodifiedfullname")) if answered else "",
+                "files": [{"name": a["filename"], "url": a["fileurl"]} for a in d.get("attachments") or []] if started else [],
                 "url": url}
 
     # ------------------------------------------------------------ notes

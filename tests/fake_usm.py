@@ -143,8 +143,18 @@ class Fake:
 
     def mod_forum_get_forums_by_courses(self, f):
         assert f["courseids[0]"] == "11"
-        return [{"id": 21, "course": 11, "name": "Announcements", "type": "news"},
-                {"id": 22, "course": 12, "name": "Discussion", "type": "general"}]
+        return [{"id": 21, "course": 11, "cmid": 121, "name": "Announcements", "type": "news", "intro": "News", "timemodified": 1},
+                {"id": 22, "course": 12, "cmid": 122, "name": "Discussion: sampling", "type": "general", "numdiscussions": 3,
+                 "intro": "<p>Post one example.</p>", "timemodified": self.now - 10 * D},
+                {"id": 23, "course": 13, "cmid": 123, "name": "Empty forum", "type": "general", "numdiscussions": 0, "intro": "", "timemodified": 5}]
+
+    def core_course_get_courses_by_field(self, f):
+        assert f["field"] == "ids" and f["value"] == "11,12,13"
+        return {"courses": [{"id": 11, "contacts": [{"id": 501, "fullname": "Dr Aminah"}]}, {"id": 12, "contacts": []}, {"id": 13}]}
+
+    def core_enrol_get_enrolled_users(self, f):
+        assert f["options[0][value]"] == "id,roles"
+        return [{"id": 502, "roles": [{"shortname": "editingteacher"}]}, {"id": 7, "roles": [{"shortname": "student"}]}] if f["courseid"] == "12" else []
 
     def mod_forum_get_forum_discussions(self, f):
         n = self.now
@@ -156,7 +166,13 @@ class Fake:
                  "attachments": [{"filename": "seating plan.pdf", "fileurl": self.root + "/webservice/pluginfile.php/5/mod_forum/a/seating.pdf"}]},
                 {"id": 2, "discussion": 32, "name": "Lab groups for week 8", "subject": "x", "created": n - 6 * D, "timemodified": n - 6 * D,
                  "message": "<p>See the list on the lab door.</p>", "userfullname": "Dr Aminah", "usermodifiedfullname": "Dr Aminah", "numreplies": 0}]}
-        return {"discussions": [{"id": 3, "discussion": 33, "name": "<img src=x onerror=alert(1)> Question 4", "subject": "x", "created": n - 9 * D,
+        if f["forumid"] == "23":
+            return {"discussions": []}
+        return {"discussions": [{"id": 4, "discussion": 34, "name": "My example", "subject": "x", "userid": 8, "usermodified": 9, "created": n - H,
+                                 "timemodified": n - H, "message": "student text", "userfullname": "Wei Jie", "usermodifiedfullname": "Siti", "numreplies": 1},
+                                {"id": 5, "discussion": 35, "name": "Marking scheme", "subject": "x", "userid": 502, "usermodified": 8, "created": n - 3 * D,
+                                 "timemodified": n - H, "message": "<p>Out of 10.</p>", "userfullname": "Dr Kumar", "usermodifiedfullname": "Wei Jie", "numreplies": 1},
+                                {"id": 3, "discussion": 33, "userid": 8, "usermodified": 502, "name": "<img src=x onerror=alert(1)> Question 4", "subject": "x", "created": n - 9 * D,
                                  "timemodified": n - D, "message": "<p>How do we start?</p>", "userfullname": "Wei Jie",
                                  "usermodifiedfullname": "Dr Kumar", "numreplies": 2}]}
 

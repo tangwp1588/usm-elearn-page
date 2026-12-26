@@ -61,6 +61,24 @@ def test_refresh(usm, tmp_path):
     assert d["posts"][0]["title"] == "Test 1 venue & seating" and d["notes"][0]["title"] == "Lecture 7: Root locus"
 
 
+def test_only_lecturers_posts(usm, tmp_path):
+    run.main(tmp_path)
+    posts = data(tmp_path)["posts"]
+    assert [(p["kind"], p["title"]) for p in posts] == [("post", "Test 1 venue & seating"), ("forum", "Discussion: sampling"),
+                                                        ("post", "Lab groups for week 8")]
+    forum = posts[1]
+    assert forum["topics"] == 3 and forum["text"] == "Post one example." and forum["url"].endswith("/mod/forum/view.php?id=122")
+    assert [(q["title"], q["reply_by"], q["text"]) for q in forum["posts"]] == [("Question 4", "Dr Kumar", ""), ("Marking scheme", "", "Out of 10.")]
+    # A student's reply does not make a lecturer's post look newer, and no student text is kept.
+    assert forum["posts"][1]["time"] == usm.now - 3 * D and "student text" not in json.dumps(posts) and "Wei Jie" not in json.dumps(posts)
+
+
+def test_unknown_lecturers_still_shows_forums(usm, tmp_path):
+    usm.broken = {"core_course_get_courses_by_field", "core_enrol_get_enrolled_users"}
+    run.main(tmp_path)
+    assert [(p["title"], len(p.get("posts", []))) for p in data(tmp_path)["posts"]][-1] == ("Discussion: sampling", 0)
+
+
 def test_old_file_added_later_is_new(usm, tmp_path):
     run.main(tmp_path)
     usm.late_note = True
