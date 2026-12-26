@@ -10,7 +10,7 @@ This repository is only the program. It holds no personal data. Yours lives in a
 
 1. **This repository:** Settings → Pages → Deploy from a branch → `main`, folder `/docs`.
 2. **`usm-elearn-tracker`:** Settings → Secrets and variables → Actions → New repository secret. Add `USM_EMAIL` and
-   `USM_PASSWORD`.
+   `USM_EMAIL_PASSWORD`.
 3. **Key for your devices:** GitHub → Settings → Developer settings → Fine-grained tokens → Generate.
    Repository access: only `usm-elearn-tracker`. Permissions: **Contents** read and write, **Actions** read and write.
 4. Open `https://<your GitHub name>.github.io/usm-elearn-page/`, paste the key, and press **Refresh now**.

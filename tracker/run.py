@@ -52,7 +52,7 @@ def main(folder, scheduled=False):
     error, paused = "", False
     try:
         if not email or not password:
-            raise LoginBlocked("The USM_EMAIL and USM_PASSWORD secrets are not set on GitHub yet.")
+            raise LoginBlocked("The USM_EMAIL and USM_EMAIL_PASSWORD secrets are not set on GitHub yet.")
         write(folder / "elearn.json", refresh(email, password, read(folder / "elearn.json")))
     except WrongPassword as e:
         error, paused = f"USM did not accept the saved login: {e}", True
