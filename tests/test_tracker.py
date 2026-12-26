@@ -1,0 +1,128 @@
+import json
+
+import pytest
+
+from fake_usm import D, EMAIL, PASSWORD, Fake
+from tracker import portal, run
+from tracker.sync import kind_from_words, to_text
+
+
+@pytest.fixture
+def usm(monkeypatch):
+    fake = Fake()
+    fake.install(monkeypatch)
+    monkeypatch.setenv("USM_EMAIL", EMAIL)
+    monkeypatch.setenv("USM_PASSWORD", PASSWORD)
+    monkeypatch.setattr(run, "WAITS", (0, 0))
+    return fake
+
+
+def data(folder):
+    return json.loads((folder / "elearn.json").read_text("utf-8"))
+
+
+def status(folder):
+    return json.loads((folder / "status.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("relay", ["form", "js", "redirect"])
+def test_sign_in(usm, relay):
+    usm.relay = relay
+    assert portal.sign_in(EMAIL, PASSWORD) == {"root": usm.root, "token": "tok1"}
+    assert usm.sent_password_to == {"login.usm.my"}
+
+
+def test_extra_step_is_explained(usm, tmp_path):
+    usm.extra_step = True
+    assert run.main(tmp_path) == 1
+    assert "extra sign-in step" in status(tmp_path)["error"] and status(tmp_path)["paused"]
+
+
+def test_sign_in_never_leaves_usm(usm):
+    for url in ("https://usm.my.evil.com/", "http://login.usm.my/"):
+        with pytest.raises(portal.LoginBlocked):
+            portal.SignIn()._send("GET", url)
+
+
+def test_refresh(usm, tmp_path):
+    assert run.main(tmp_path) == 0
+    d = data(tmp_path)
+    assert status(tmp_path)["error"] == "" and d["problems"] == [] and d["file_key"] == "filekey1"
+    work = {w["title"]: w for w in d["work"]}
+    assert work["Assignment 1"]["status"] == "submitted" and work["Assignment 1"]["grade"].replace("\xa0", " ") == "85.00 / 100.00"
+    assert work["Mini project proposal"]["status"] == "draft" and work["Mini project proposal"]["due"] == usm.now + 8 * D
+    assert work["Group poster"]["status"] == "submitted"
+    assert work["Quiz 1"]["status"] == "submitted" and work["Online Test 1"]["type"] == "test"
+    events = {e["title"]: e for e in d["events"]}
+    assert set(events) == {"Online class: Week 8", "Test 1", "Peer review closes", "Mid-semester break"}
+    assert events["Online class: Week 8"]["join"].startswith("https://usm.webex.com/meet/abc")
+    assert events["Test 1"]["type"] == "test" and events["Mid-semester break"]["type"] == "event"
+    assert d["posts"][0]["title"] == "Test 1 venue & seating" and d["notes"][0]["title"] == "Lecture 7: Root locus"
+
+
+def test_old_file_added_later_is_new(usm, tmp_path):
+    run.main(tmp_path)
+    usm.late_note = True
+    for _ in range(2):
+        run.main(tmp_path)
+        assert data(tmp_path)["notes"][0]["title"] == "Old file added today"
+
+
+def test_failed_part_keeps_old_data(usm, tmp_path):
+    run.main(tmp_path)
+    before = data(tmp_path)
+    usm.broken = {"core_course_get_contents:12", "mod_assign_get_submission_status", "mod_forum_get_forums_by_courses",
+                  "core_calendar_get_calendar_events", "mod_quiz_get_quizzes_by_courses"}
+    run.main(tmp_path)
+    after = data(tmp_path)
+    for key in ("posts", "notes", "work", "events"):
+        assert sorted(after[key], key=lambda i: i["id"]) == sorted(before[key], key=lambda i: i["id"]), key
+    assert "Notes in EEE332" in after["problems"]
+
+
+def test_wrong_password_is_tried_once_then_paused(usm, tmp_path, monkeypatch):
+    run.main(tmp_path)
+    before = data(tmp_path)
+    monkeypatch.setenv("USM_PASSWORD", "old")
+    assert run.main(tmp_path, scheduled=True) == 1
+    assert run.main(tmp_path, scheduled=True) == 0
+    assert usm.bad_logins == 1 and data(tmp_path) == before and "Incorrect user ID" in status(tmp_path)["error"]
+    monkeypatch.setenv("USM_PASSWORD", PASSWORD)
+    assert run.main(tmp_path) == 0 and not status(tmp_path)["paused"]
+
+
+def test_missing_secrets(usm, tmp_path, monkeypatch):
+    monkeypatch.delenv("USM_PASSWORD")
+    assert run.main(tmp_path) == 1 and "secrets are not set" in status(tmp_path)["error"] and not usm.calls
+
+
+def test_new_academic_year(usm, tmp_path):
+    run.main(tmp_path)
+    usm.year = "2728"
+    assert run.main(tmp_path) == 0 and data(tmp_path)["site"].endswith("sidang2728")
+
+
+def test_offline_keeps_data(usm, tmp_path):
+    run.main(tmp_path)
+    before = data(tmp_path)
+    usm.offline = True
+    assert run.main(tmp_path) == 1
+    assert data(tmp_path) == before and not status(tmp_path)["paused"]
+
+
+def test_no_login_or_session_in_saved_files(usm, tmp_path):
+    run.main(tmp_path)
+    everything = "".join(p.read_text("utf-8") for p in tmp_path.iterdir())
+    for secret in (EMAIL, PASSWORD, "tok1", "private1"):
+        assert secret not in everything
+
+
+def test_to_text():
+    assert to_text("<p>Bring:</p><ul><li>ID</li><li>Pen</li></ul>") == "Bring:\n• ID\n• Pen"
+    assert to_text('<p>Hi<br>there</p><style>x{}</style><a href="https://a.my/x">here</a>') == "Hi\nthere\nhere (https://a.my/x)"
+
+
+@pytest.mark.parametrize("title, kind", [("Class test 2", "test"), ("No class this Friday", "event"), ("Kuiz 3", "quiz"),
+                                         ("Final report submission", "event"), ("Zoom lecture", "class"), ("Test cancelled", "event")])
+def test_kinds(title, kind):
+    assert kind_from_words(title, "event") == kind

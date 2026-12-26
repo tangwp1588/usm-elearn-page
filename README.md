@@ -1,1 +1,27 @@
-# usm-elearn-page
+# USM eLearn Tracker
+
+One dashboard for eLearn@USM, shared by your laptop and phone: latest posts, latest notes, submissions, and a timeline
+of quizzes, tests, deadlines and online classes, plus events you add yourself.
+
+This repository is only the program. It holds no personal data. Yours lives in a second, **private** repository called
+`usm-elearn-tracker`, which also runs the refresh around 6 am and 6 pm Malaysia time.
+
+## Setup
+
+1. **This repository:** Settings → Pages → Deploy from a branch → `main`, folder `/docs`.
+2. **`usm-elearn-tracker`:** Settings → Secrets and variables → Actions → New repository secret. Add `USM_EMAIL` and
+   `USM_PASSWORD`.
+3. **Key for your devices:** GitHub → Settings → Developer settings → Fine-grained tokens → Generate.
+   Repository access: only `usm-elearn-tracker`. Permissions: **Contents** read and write, **Actions** read and write.
+4. Open `https://<your GitHub name>.github.io/usm-elearn-page/`, paste the key, and press **Refresh now**.
+5. Press **Connect a phone** and scan the code.
+
+## Good to know
+
+- The USM password is a GitHub encrypted secret. It is only sent to `login.usm.my`, and the devices' key cannot read it.
+- After a rejected password the refresh pauses, so it cannot lock the USM account. Update the secret, then press
+  **Refresh now**.
+- On a phone, **Open eLearn pages in: Moodle app** avoids signing in again. Log in to the Moodle app once first.
+- Lost a phone? Delete its key under Fine-grained tokens, then connect your other devices with a new one.
+
+Tests: `pip install -r requirements.txt pytest`, then `PYTHONPATH=. pytest tests`.

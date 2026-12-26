@@ -1,0 +1,305 @@
+"""Turns Moodle API replies into the lists the dashboard shows."""
+import html
+import logging
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
+
+from .portal import ApiError, PortalOffline, TokenExpired
+
+log = logging.getLogger("tracker")
+
+DAY = 86400
+NOTE_MODULES = {"resource", "folder", "url", "page", "book"}
+CLASS_MODULES = {"bigbluebuttonbn", "zoom", "googlemeet", "webexactivity", "msteams", "jitsi", "teams", "attendance"}
+TEST_WORDS = re.compile(r"\b(tests?|exams?|examination|mid[- ]?terms?|ujian|peperiksaan)\b", re.I)
+QUIZ_WORDS = re.compile(r"\b(quiz(zes)?|kuiz)\b", re.I)
+CLASS_WORDS = re.compile(r"\b(online class|class|lecture|tutorial|kelas|kuliah|webex|zoom|google meet|(ms|microsoft) teams)\b", re.I)
+NOT_ON = re.compile(r"\b(no (online )?(class|lecture|tutorial|test|quiz)|cancel(l?ed)?|break|holiday|cuti|batal|tiada)\b", re.I)
+
+
+class _Text(HTMLParser):
+    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.skip, self.href, self.label = [], 0, None, ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skip += 1
+        elif tag == "a":
+            self.href, self.label = dict(attrs).get("href"), ""
+        elif tag == "li":
+            self.out.append("\n• ")
+        elif tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.skip = max(0, self.skip - 1)
+        elif tag == "a":
+            # Keep a link's address when its label hides it ("click here").
+            if self.href and self.href.startswith("http") and self.href.strip() != self.label.strip():
+                self.out.append(f" ({self.href.strip()})")
+            self.href = None
+        elif tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(data)
+            self.label += data
+
+
+def to_text(markup):
+    p = _Text()
+    p.feed(markup or "")
+    p.close()
+    text = re.sub(r"[ \t\r\xa0]+", " ", "".join(p.out))
+    text = re.sub(r"\n\s*\n\s*", "\n\n", re.sub(r" ?\n ?", "\n", text))
+    return re.sub(r"\n+• ", "\n• ", text).strip()
+
+
+def plain(name):
+    return html.unescape(re.sub(r"<[^>]+>", "", name or "")).strip()
+
+
+def kind_from_words(title, default):
+    if NOT_ON.search(title):
+        return default
+    for kind, words in (("quiz", QUIZ_WORDS), ("test", TEST_WORDS), ("class", CLASS_WORDS)):
+        if words.search(title):
+            return kind
+    return default
+
+
+class Syncer:
+    """One refresh. A part that fails keeps its previous data and is reported, not dropped."""
+
+    def __init__(self, api, previous, now=None):
+        self.api, self.prev, self.now = api, previous or {}, int(now or time.time())
+        self.failed, self.problems = set(), []
+
+    def _try(self, src, label, fn):
+        try:
+            return fn()
+        except (TokenExpired, PortalOffline):
+            raise
+        except (ApiError, KeyError, TypeError, ValueError, AttributeError) as e:
+            log.warning("refresh: %s failed: %s %s", src, type(e).__name__, getattr(e, "code", e))
+            self.failed.add(src)
+            self.problems.append(label)
+            return None
+
+    def _keep_old(self, key, fresh):
+        seen = {i["id"] for i in fresh}
+        return fresh + [i for i in self.prev.get(key, []) if i.get("src") in self.failed and i["id"] not in seen]
+
+    def run(self):
+        info = self.api.call("core_webservice_get_site_info")
+        self.user_id = info["userid"]
+        self.functions = {f["name"] for f in info.get("functions", [])}
+        courses = [c for c in self.api.call("core_enrol_get_users_courses", userid=self.user_id) if not c.get("hidden")]
+        self.courses = {c["id"]: {"id": c["id"], "code": plain(c["shortname"]),
+                                  "name": plain(c.get("displayname") or c["fullname"])} for c in courses}
+        ids = list(self.courses)
+        out = {"user": plain(info.get("fullname")), "site": self.api.root,
+               # Opens this student's files and nothing else; the dashboard needs it for one-tap notes.
+               "file_key": info.get("userprivateaccesskey") or "",
+               "courses": list(self.courses.values()), "posts": [], "notes": [], "work": [], "events": []}
+        if ids:
+            # Three at a time: quick, without hammering the university server.
+            with ThreadPoolExecutor(3) as self.pool:
+                out["posts"] = self._keep_old("posts", self._posts(ids))
+                out["notes"] = self._keep_old("notes", self._notes(ids))
+                out["work"] = self._keep_old("work", self._assignments(ids) + self._quizzes(ids))
+                out["events"] = self._keep_old("events", self._calendar(ids))
+        self._stamp_new(out)
+        out["problems"] = sorted(set(self.problems))
+        out["synced_at"] = self.now
+        return out
+
+    def _stamp_new(self, out):
+        """Remember when each item first appeared, so late-added old files still show up as new."""
+        first_ever = not self.prev.get("synced_at") or self.prev.get("site") != self.api.root
+        known = {} if first_ever else dict(self.prev.get("first_seen", {}))
+        # Courses joined after the first refresh start with everything 'old', like the first refresh does.
+        old_courses = {c["id"] for c in self.prev.get("courses", [])}
+        for key in ("posts", "notes"):
+            for item in out[key]:
+                if item["id"] not in known:
+                    baseline = first_ever or item["course"] not in old_courses
+                    known[item["id"]] = 0 if baseline else self.now
+                item["time"] = max(item["time"], known[item["id"]]) if key == "notes" else item["time"]
+                item["found"] = known[item["id"]]
+            out[key].sort(key=lambda i: i["time"], reverse=True)
+        out["first_seen"] = known
+
+    # ------------------------------------------------------------ posts
+
+    def _posts(self, ids):
+        forums = self._try("forums", "Posts", lambda: self.api.call("mod_forum_get_forums_by_courses", courseids=ids))
+        if forums is None:
+            self.failed |= {i["src"] for i in self.prev.get("posts", [])}
+            return []
+
+        def one(f):
+            def fetch():
+                got = self.api.call("mod_forum_get_forum_discussions", forumid=f["id"], page=0, perpage=10)
+                return [self._post(f, d) for d in got["discussions"]]
+            return self._try(f"forum:{f['id']}", f"Posts in {self._code(f['course'])}", fetch) or []
+        return [p for batch in self.pool.map(one, forums) for p in batch]
+
+    def _code(self, course_id):
+        return self.courses.get(course_id, {}).get("code", "a course")
+
+    def _post(self, forum, d):
+        replied = d.get("numreplies", 0) > 0 and d["timemodified"] > d["created"] + 60
+        return {"id": f"post:{d['discussion']}", "src": f"forum:{forum['id']}", "course": forum["course"],
+                "forum": plain(forum["name"]), "official": forum.get("type") == "news",
+                "title": plain(d.get("name") or d["subject"]), "text": to_text(d["message"])[:6000],
+                "author": plain(d.get("userfullname")), "time": max(d["created"], d["timemodified"]),
+                "reply_by": plain(d.get("usermodifiedfullname")) if replied else "",
+                "replies": d.get("numreplies", 0),
+                "files": [{"name": a["filename"], "url": a["fileurl"]} for a in d.get("attachments") or []],
+                "url": f"{self.api.root}/mod/forum/discuss.php?d={d['discussion']}"}
+
+    # ------------------------------------------------------------ notes
+
+    def _notes(self, ids):
+        def one(cid):
+            return self._try(f"contents:{cid}", f"Notes in {self._code(cid)}", lambda: self._course_notes(cid)) or []
+        return [n for batch in self.pool.map(one, ids) for n in batch]
+
+    def _course_notes(self, cid):
+        notes = []
+        for section in self.api.call("core_course_get_contents", courseid=cid):
+            for m in section.get("modules", []):
+                if m["modname"] not in NOTE_MODULES or m.get("uservisible") is False:
+                    continue
+                contents = m.get("contents") or []
+                times = [t for c in contents for t in (c.get("timemodified"), c.get("timecreated")) if t]
+                files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0}
+                         for c in contents if c.get("type") == "file" and c.get("fileurl")
+                         and not c.get("isexternalfile")]
+                if m["modname"] not in ("resource", "folder"):
+                    files = []  # pages and books are meant to be read on eLearn
+                link = next((c.get("fileurl") for c in contents if c.get("type") == "url"), None)
+                notes.append({"id": f"note:{m['id']}", "src": f"contents:{cid}", "course": cid,
+                              "title": plain(m["name"]), "section": plain(section.get("name")), "kind": m["modname"],
+                              "time": max(times, default=0), "files": files,
+                              "external": link if link and link.startswith("http") else None,
+                              "url": m.get("url") or f"{self.api.root}/course/view.php?id={cid}"})
+        return notes
+
+    # ------------------------------------------------------------ submissions
+
+    def _assignments(self, ids):
+        reply = self._try("assign", "Assignments", lambda: self.api.call("mod_assign_get_assignments", courseids=ids))
+        if reply is None:
+            return []
+        old = {w["id"]: w for w in self.prev.get("work", [])}
+
+        def one(pair):
+            cid, a = pair
+            item = {"id": f"assign:{a['id']}", "src": "assign", "type": "assignment", "course": cid,
+                    "title": plain(a["name"]), "opens": a.get("allowsubmissionsfromdate") or 0,
+                    "due": a.get("duedate") or 0, "cutoff": a.get("cutoffdate") or 0,
+                    "extension": 0, "status": "unknown", "graded": False, "grade": "", "submitted_at": 0,
+                    "url": f"{self.api.root}/mod/assign/view.php?id={a['cmid']}"}
+            if a.get("nosubmissions"):
+                item["status"] = "offline"
+            got = self._try(f"status:{a['id']}", f"Submission status of {item['title']}",
+                            lambda: self._status(a["id"]))
+            if got:
+                if item["status"] == "offline":
+                    got.pop("status")
+                item.update(got)
+            elif item["id"] in old:
+                item.update({k: old[item["id"]][k] for k in ("status", "graded", "grade", "submitted_at", "extension")})
+            item["due"] = max(item["due"], item["extension"])
+            item["cutoff"] = max(item["cutoff"], item["extension"]) if item["cutoff"] else 0
+            return item
+        pairs = [(c["id"], a) for c in reply["courses"] for a in c["assignments"]]
+        return list(self.pool.map(one, pairs))
+
+    def _status(self, assign_id):
+        r = self.api.call("mod_assign_get_submission_status", assignid=assign_id)
+        last = r.get("lastattempt") or {}
+        sub = last.get("teamsubmission") or last.get("submission") or {}
+        status = {"submitted": "submitted", "draft": "draft"}.get(sub.get("status"), "todo")
+        feedback = r.get("feedback") or {}
+        return {"status": status, "submitted_at": sub.get("timemodified", 0) if status == "submitted" else 0,
+                "graded": bool(last.get("graded")), "grade": plain(feedback.get("gradefordisplay")),
+                "extension": last.get("extensionduedate") or 0}
+
+    def _quizzes(self, ids):
+        reply = self._try("quiz", "Quizzes", lambda: self.api.call("mod_quiz_get_quizzes_by_courses", courseids=ids))
+        if reply is None:
+            return []
+        old = {w["id"]: w for w in self.prev.get("work", [])}
+        # Renamed in Moodle 5.0.
+        fn = next((f for f in ("mod_quiz_get_user_quiz_attempts", "mod_quiz_get_user_attempts") if f in self.functions),
+                  "mod_quiz_get_user_attempts")
+
+        def one(q):
+            item = {"id": f"quiz:{q['id']}", "src": "quiz", "type": kind_from_words(plain(q["name"]), "quiz"),
+                    "course": q["course"], "title": plain(q["name"]), "opens": q.get("timeopen") or 0,
+                    "due": q.get("timeclose") or 0, "cutoff": q.get("timeclose") or 0,
+                    "minutes": (q.get("timelimit") or 0) // 60, "status": "unknown", "graded": False, "grade": "",
+                    "submitted_at": 0, "url": f"{self.api.root}/mod/quiz/view.php?id={q['coursemodule']}"}
+            if item["type"] == "class":
+                item["type"] = "quiz"
+
+            def attempts():
+                got = self.api.call(fn, quizid=q["id"], status="all")["attempts"]
+                done = [a for a in got if a["state"] in ("finished", "submitted")]
+                if done:
+                    return {"status": "submitted", "submitted_at": max(a.get("timefinish") or 0 for a in done)}
+                return {"status": "draft" if any(a["state"] in ("inprogress", "overdue") for a in got) else "todo"}
+            got = self._try(f"attempts:{q['id']}", f"Attempts at {item['title']}", attempts)
+            if got:
+                item.update(got)
+            elif item["id"] in old:
+                item.update({k: old[item["id"]][k] for k in ("status", "submitted_at")})
+            return item
+        return list(self.pool.map(one, reply["quizzes"]))
+
+    # ------------------------------------------------------------ calendar
+
+    def _calendar(self, ids):
+        def fetch():
+            events = {"courseids": ids}
+            # Events set for one lab or tutorial group only come back when that group is asked for.
+            groups = self._try("groups", "Group events", lambda: [
+                g["id"] for g in self.api.call("core_group_get_course_user_groups", courseid=0,
+                                               userid=self.user_id)["groups"]])
+            if groups:
+                events["groupids"] = groups
+            return self.api.call("core_calendar_get_calendar_events", events=events,
+                                 options={"userevents": True, "siteevents": True, "ignorehidden": True,
+                                          "timestart": self.now - 14 * DAY, "timeend": self.now + 240 * DAY})["events"]
+        out = []
+        for e in self._try("calendar", "Calendar", fetch) or []:
+            module, etype = e.get("modulename") or "", e.get("eventtype") or ""
+            # Assignments and quizzes are already covered in more detail above.
+            if module in ("assign", "quiz") or etype == "gradingdue":
+                continue
+            title = plain(e["name"])
+            if module in CLASS_MODULES:
+                kind = "class"
+            elif module:
+                kind = "deadline"
+            else:
+                kind = kind_from_words(title, "event")
+            text = to_text(e.get("description"))
+            link = re.search(r"https?://[^\s<>()]*(?:webex|zoom|meet\.google|teams\.microsoft|teams\.live)[^\s<>()]*", text)
+            cid = e.get("courseid")
+            out.append({"id": f"event:{e['id']}", "src": "calendar", "type": kind, "title": title,
+                        "course": cid if cid in self.courses else None, "start": e["timestart"],
+                        "end": e["timestart"] + (e.get("timeduration") or 0), "text": text[:1500],
+                        "join": link.group(0) if link else None,
+                        "url": f"{self.api.root}/calendar/view.php?view=day&time={e['timestart']}"})
+        return out

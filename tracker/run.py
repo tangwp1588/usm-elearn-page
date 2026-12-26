@@ -1,0 +1,75 @@
+"""One refresh, started by GitHub Actions: python -m tracker.run <data folder>
+
+Reads USM_EMAIL and USM_PASSWORD from the environment (GitHub's encrypted secrets) and writes
+elearn.json (what the dashboard shows) and status.json (how the last refresh went).
+"""
+import json
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+from . import portal
+from .portal import Api, ApiError, LoginBlocked, PortalOffline, TokenExpired, WrongPassword
+from .sync import Syncer
+
+log = logging.getLogger("tracker")
+WAITS = (60, 180)  # eLearn is sometimes briefly down; three tries in all
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), "utf-8")
+
+
+def refresh(email, password, previous):
+    for wait in (*WAITS, None):
+        try:
+            auth = portal.sign_in(email, password)
+            return Syncer(Api(auth), previous).run()
+        except PortalOffline as e:
+            if wait is None:
+                raise
+            log.warning("%s Trying again in %s s.", e, wait)
+            time.sleep(wait)
+
+
+def main(folder, scheduled=False):
+    folder = Path(folder)
+    status = read(folder / "status.json")
+    if scheduled and status.get("paused"):
+        # Repeating a rejected password could lock the student's USM account.
+        log.info("Paused until someone presses Refresh now: %s", status.get("error"))
+        return 0
+    email, password = os.environ.get("USM_EMAIL", "").strip(), os.environ.get("USM_PASSWORD", "")
+    error, paused = "", False
+    try:
+        if not email or not password:
+            raise LoginBlocked("The USM_EMAIL and USM_PASSWORD secrets are not set on GitHub yet.")
+        write(folder / "elearn.json", refresh(email, password, read(folder / "elearn.json")))
+    except WrongPassword as e:
+        error, paused = f"USM did not accept the saved login: {e}", True
+    except LoginBlocked as e:
+        error, paused = str(e), True
+    except (PortalOffline, ApiError) as e:
+        error = str(e)
+    except TokenExpired:
+        error = "eLearn refused the session it had just given out."
+    except Exception as e:
+        log.exception("refresh failed")
+        error = f"Something went wrong during the refresh ({type(e).__name__})."
+    write(folder / "status.json", {"error": error, "paused": paused, "at": int(time.time())})
+    log.info(error or "Refreshed.")
+    return 1 if error else 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    sys.exit(main(sys.argv[1], scheduled=os.environ.get("EVENT") == "schedule"))

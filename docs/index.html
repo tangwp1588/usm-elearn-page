@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>eLearn tracker</title>
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#4a1d73">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section id="welcome" hidden>
+  <form id="connectForm">
+    <h1>eLearn tracker</h1>
+    <p>Connect this device once with your GitHub key. Already using the tracker on another device? Choose <b>Connect a phone</b> there and scan the code.</p>
+    <p id="homeHint" class="small" hidden>iPhone keeps home screen apps separate from Safari. Open the tracker in Safari, choose Connect a phone, then Copy link instead, and paste it here.</p>
+    <label for="key">GitHub key</label>
+    <input id="key" type="password" autocomplete="off" placeholder="github_pat_…" required>
+    <p id="connectError" class="error" role="alert" hidden></p>
+    <button class="primary">Connect</button>
+    <p class="small">The key stays on this device and only opens <span id="repoName"></span>. Never type your USM password here.</p>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header>
+    <div class="top">
+      <div>
+        <h1>eLearn tracker</h1>
+        <p id="status" aria-live="polite"></p>
+      </div>
+      <div class="actions">
+        <button id="refresh">Refresh now</button>
+        <button id="add" class="primary">Add event</button>
+      </div>
+    </div>
+    <div id="strip" aria-label="The next 14 days"></div>
+  </header>
+
+  <div id="notice" role="status" hidden></div>
+
+  <div class="filter">
+    <label for="course">Show</label>
+    <select id="course"></select>
+  </div>
+
+  <main>
+    <section class="timeline"><h2>Coming up</h2><div id="timeline"></div></section>
+    <section class="work">
+      <h2>Submissions</h2>
+      <div class="tabs" id="tabs" role="group" aria-label="Filter submissions"></div>
+      <div id="work"></div>
+    </section>
+    <section><h2>Latest posts</h2><div id="posts"></div></section>
+    <section><h2>Latest notes</h2><div id="notes"></div></section>
+  </main>
+
+  <footer>
+    <span id="who"></span>
+    <label for="openIn">Open eLearn pages in</label>
+    <select id="openIn"><option value="browser">Browser</option><option value="app">Moodle app</option></select>
+    <button class="quiet" id="phone">Connect a phone</button>
+    <button class="quiet" id="disconnect">Disconnect this device</button>
+  </footer>
+</div>
+
+<dialog id="eventDialog" aria-labelledby="eventHeading">
+  <form id="eventForm">
+    <h2 id="eventHeading">Add event</h2>
+    <div class="types" role="radiogroup" aria-label="Kind of event">
+      <label><input type="radio" name="type" value="quiz" checked><span>Quiz</span></label>
+      <label><input type="radio" name="type" value="test"><span>Test</span></label>
+      <label><input type="radio" name="type" value="assignment"><span>Assignment</span></label>
+      <label><input type="radio" name="type" value="class"><span>Online class</span></label>
+      <label><input type="radio" name="type" value="event"><span>Other</span></label>
+    </div>
+    <label for="evTitle">Title</label>
+    <input id="evTitle" maxlength="200" required>
+    <label for="evCourse">Course</label>
+    <select id="evCourse"></select>
+    <div class="pair">
+      <div><label for="evDate">Date</label><input id="evDate" type="date" required></div>
+      <div><label for="evTime">Time</label><input id="evTime" type="time" required></div>
+      <div><label for="evMinutes">Minutes</label><input id="evMinutes" type="number" min="0" max="10080" placeholder="Optional"></div>
+    </div>
+    <label for="evText">Venue, link or notes</label>
+    <textarea id="evText" rows="3" maxlength="2000"></textarea>
+    <p id="eventError" class="error" role="alert" hidden></p>
+    <div class="buttons">
+      <button class="primary" id="eventSave">Save event</button>
+      <button type="button" class="quiet" id="eventCancel">Cancel</button>
+      <button type="button" class="quiet danger" id="eventDelete" hidden>Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="phoneDialog" aria-labelledby="phoneHeading">
+  <h2 id="phoneHeading">Connect a phone</h2>
+  <p>Point your phone's camera at this code and open the link. Then add the page to your home screen.</p>
+  <canvas id="qr" role="img" aria-label="QR code that connects a phone"></canvas>
+  <p class="small">Treat this code like a password: anyone who scans it can see your tracker.</p>
+  <div class="buttons"><button class="primary" id="phoneClose">Done</button><button class="quiet" id="copyKey">Copy link instead</button></div>
+</dialog>
+
+<script src="qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
