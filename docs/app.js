@@ -91,7 +91,7 @@ function upcoming() {
   for (const e of [...(state.data.events || []), ...state.mine]) {
     if (e.end < t) continue;
     const mine = e.id.startsWith("mine:");
-    if (e.all_day) { out.push({...e, detail: "time not given", href: page(e.url)}); continue; }
+    if (e.all_day) { out.push({...e, mine, detail: "time not given", href: mine ? null : page(e.url)}); continue; }
     out.push({...e, mine, detail: time(e.start) + (e.end > e.start ? ` to ${dayStart(e.end) === dayStart(e.start) ? time(e.end) : when(e.end)}` : "")
       + (e.end === e.start && ["assignment", "deadline"].includes(e.type) ? midnight(e.start) : ""), href: mine ? null : page(e.url)});
   }
@@ -357,21 +357,22 @@ function editEvent(e) {
   if (e) {
     const d = at(e.start), p = n => String(n).padStart(2, "0");
     document.querySelector(`input[name=type][value=${e.type}]`).checked = true;
-    $("evTitle").value = e.title; $("evText").value = e.text; $("evMinutes").value = (e.end - e.start) / 60 || "";
-    $("evDate").value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; $("evTime").value = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    $("evTitle").value = e.title; $("evText").value = e.text; $("evMinutes").value = e.all_day ? "" : (e.end - e.start) / 60 || "";
+    $("evDate").value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; $("evTime").value = e.all_day ? "" : `${p(d.getHours())}:${p(d.getMinutes())}`;
   }
   $("eventDialog").showModal(); $("evTitle").focus();
 }
 
 $("eventForm").addEventListener("submit", async ev => {
   ev.preventDefault();
-  const start = Math.floor(new Date(`${$("evDate").value}T${$("evTime").value}`).getTime() / 1000), minutes = Number($("evMinutes").value) || 0;
+  const allDay = !$("evTime").value, minutes = allDay ? 1439 : Number($("evMinutes").value) || 0;
+  const start = Math.floor(new Date(`${$("evDate").value}T${$("evTime").value || "00:00"}`).getTime() / 1000);
   $("eventSave").disabled = true; $("eventError").hidden = true;
   try {
     if (!$("evTitle").value.trim()) throw new Error("Give it a title.");
     if (start + minutes * 60 < now()) throw new Error("That time has already passed. Check the date.");
     const e = {id: editing ? editing.id : "mine:" + crypto.randomUUID(), type: document.querySelector("input[name=type]:checked").value,
-      title: $("evTitle").value.trim(), course: $("evCourse").value, start, end: start + minutes * 60, text: $("evText").value.trim(), done: editing ? editing.done : false};
+      title: $("evTitle").value.trim(), course: $("evCourse").value, start, end: start + minutes * 60, text: $("evText").value.trim(), done: editing ? editing.done : false, all_day: allDay};
     await change("mine", list => [...list.filter(x => x.id !== e.id), e]);
     $("eventDialog").close();
     if (!chosen(e)) notice(`Saved. ${e.course} is not ticked, so this event is not shown.`);
