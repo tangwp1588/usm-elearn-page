@@ -242,16 +242,16 @@ class Syncer:
             if item["kind"] != "notice":
                 item["order"] = item["time"]
                 continue
-            mark = hashlib.sha256(" ".join((item["title"] + item["text"]).split()).encode()).hexdigest()[:12]
+            mark = hashlib.sha256(" ".join(item["text"].split()).encode()).hexdigest()[:12]
             old = before.get(item["id"])
-            baseline = first_ever or "texts" not in self.prev or item["course"] not in old_courses
-            texts[item["id"]] = old if old and old[0] == mark else [mark, 0 if baseline else self.now]
+            baseline = first_ever or self.prev.get("format", 1) < 3 or item["course"] not in old_courses
+            texts[item["id"]] = old if old and old[0] == mark and self.prev.get("format", 1) >= 3 else [mark, 0 if baseline else self.now]
             item["time"] = max(item["time"], texts[item["id"]][1])
             item["order"] = item["time"] or (item["week"] if item["week"] <= self.now else 0)
         out["texts"] = texts
         out["posts"].sort(key=lambda i: i["order"], reverse=True)
         out["notes"].sort(key=lambda i: i.get("order", i["time"]), reverse=True)
-        out["format"] = 2
+        out["format"] = 3
         out["first_seen"] = known
 
     # ------------------------------------------------------------ posts
@@ -396,20 +396,22 @@ class Syncer:
             parent = inside.get(section.get("itemid")) if section.get("component") == "mod_subsection" else None
             week = self._week(name) or self._week(parent or "")
 
-            def note(item_id, title, kind, url, time=0, files=(), link=None, text="", type=None):
-                notes.append({"id": item_id, "src": src, "course": cid, "title": title, "section": parent or name, "kind": kind, "time": time, "week": week,
+            def note(item_id, title, kind, url, time=0, files=(), link=None, text="", type=None, into=notes):
+                into.append({"id": item_id, "src": src, "course": cid, "title": title, "section": parent or name, "kind": kind, "time": time, "week": week,
                               "files": list(files), "external": link if link and link.startswith("http") else None, "url": url,
                               "type": type or note_type(title, kind in ("url", "video", "picture")), "text": text[:3000]})
 
             def keep_videos(item_id, media, title, url, text=""):
+                if len(re.sub(r"https?://\S+", "", text).strip()) < 15:
+                    text = ""  # only the video's address again
                 for m in media:
                     m["title"] = "" if "video player" in m["title"].lower() else m["title"]
                 for n, m in enumerate(m for m in media if m["kind"] == "video"):
                     own = "/pluginfile.php/" in m["url"]
                     label = title or dates.tidy(m["above"]).rstrip(":") or m["title"]
-                    videos.append((video_key(m["url"]), lambda i=f"{item_id}:{n}" if n else item_id, m=m, own=own, label=label: note(
-                        i, label or f"Video from {parent or name}", "video", url, link=None if own else m["url"], text=text, type="media",
-                        files=[{"name": "Watch", "url": self._file(m["url"]), "size": 0}] if own else [])))
+                    note(f"{item_id}:{n}" if n else item_id, label or f"Video from {parent or name}", "video", url,
+                         link=None if own else m["url"], text=text, type="media", into=videos,
+                         files=[{"name": "Watch", "url": self._file(m["url"]), "size": 0}] if own else [])
 
             text, media = read(section.get("summary"))
             url = f"{self.api.root}/course/section.php?id={section['id']}"
@@ -447,13 +449,12 @@ class Syncer:
                              if c.get("type") == "file" and c.get("fileurl") and not c.get("isexternalfile")]
                     # Pages and books are meant to be read on eLearn.
                     note(item_id, title, kind, url, times, files if kind in ("resource", "folder") else [], link, text)
-                    if kind == "url" and link:
-                        videos.insert(0, (video_key(link), None))
-        listed = set()
-        for key, add in videos:  # a video that is also in the course as a link is listed once
-            if key not in listed and add:
-                add()
-            listed.add(key)
+        listed = {video_key(n["external"]) for n in notes if n["kind"] == "url" and n["external"]}
+        for video in videos:  # a video that is also in the course as a link is listed once
+            key = video_key(video["external"] or video["files"][0]["url"])
+            if key not in listed:
+                listed.add(key)
+                notes.append(video)
         return notes
 
     # ------------------------------------------------------------ submissions

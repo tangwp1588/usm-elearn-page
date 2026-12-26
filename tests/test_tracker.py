@@ -276,7 +276,8 @@ def test_announcements_outside_forums(usm, tmp_path):
     assert rows["section:900"]["title"] == "Retake for Quiz 1" and rows["section:900"]["about"] == "test" and rows["section:900"]["time"] == 0
     assert rows["note:70"]["join"].startswith("https://meet.google.com/")
     notes = {n["id"]: n for n in d["notes"]}
-    assert "note:70" not in notes and notes["note:72"]["type"] == "media"
+    assert "note:70" not in notes and notes["note:72"]["type"] == "media" and notes["note:72"]["section"] == "21 December - 27 December"
+    assert notes["video:section:900"]["section"] == "21 December - 27 December"
     assert notes["note:72"]["files"][0]["url"].startswith(usm.root + "/webservice/pluginfile.php/")
     assert [n["title"] for n in d["notes"] if n["kind"] == "video"].count("Part 1 video") == 1
     quiz = next(e for e in d["events"] if e.get("found") and e["title"] == "Retake for Quiz 1")

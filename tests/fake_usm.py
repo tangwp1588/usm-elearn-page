@@ -208,7 +208,8 @@ class Fake:
                       f'<p>Tuesday, 2000 to 2200 (online)</p><video><source src="{self.root}/pluginfile.php/9/mod_label/intro/L2.mp4"></video>'}]
         for m in mods:
             m.setdefault("url", f"{self.root}/mod/{m['modname']}/view.php?id={m['id']}")
-        return [{"id": 900 if cid == 11 else cid, "name": "Week 7" if not summary else "21 December - 27 December", "summary": summary, "modules": mods}]
+        return [{"id": 900 if cid == 11 else cid, "name": "Week 7" if not summary else "21 December - 27 December", "summary": summary, "modules": mods},
+                {"id": 1000 + cid, "name": "28 December - 3 January", "summary": "", "modules": []}]
 
     def mod_assign_get_assignments(self, f):
         n = self.now
