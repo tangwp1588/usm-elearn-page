@@ -17,7 +17,7 @@ NOTE_MODULES = {"resource", "folder", "url", "page", "book"}
 CLASS_MODULES = {"bigbluebuttonbn", "zoom", "googlemeet", "webexactivity", "msteams", "jitsi", "teams", "attendance"}
 TEST_WORDS = re.compile(r"\b(tests?|exams?|examination|mid[- ]?terms?|ujian|peperiksaan)\b", re.I)
 QUIZ_WORDS = re.compile(r"\b(quiz(zes)?|kuiz)\b", re.I)
-CLASS_WORDS = re.compile(r"\b(online class|class|lecture|tutorial|kelas|kuliah|webex|zoom|google meet|(ms|microsoft) teams)\b", re.I)
+CLASS_WORDS = re.compile(r"\b(online class|class(?:es)?|lectures?|tutorials?|kelas|kuliah|webex|zoom|google meet|(ms|microsoft) teams)\b", re.I)
 NOT_ON = re.compile(r"\b(no (online )?(class|lecture|tutorial|test|quiz)|cancel(l?ed)?|break|holiday|cuti|batal|tiada)\b", re.I)
 WORK_WORDS = re.compile(r"\b(assignments?|(mini)?[- ]?projects?|submi(t|ssions?)|reports?|demo|tugasan|projek)\b", re.I)
 # Lecturers also announce things in activities that are only a box of text.
@@ -26,7 +26,7 @@ MEETING = re.compile(r"https?://[^\s<>()]*(?:webex\.com/(?:[^\s<>()]*(?:MTID|/jo
 VIDEO = re.compile(r"youtube\.com/(?:watch|embed|live|shorts)|youtu\.be/|vimeo\.com/|embed\.ted\.com/|webex\.com/\S*(?:recording|[lr][ds]r\.php)|\.(?:mp4|m4v|webm|mov)(?:\?|$)", re.I)
 PRACTICE = re.compile(r"\b(tutorial|exercise|example|sample|question|answer|solution|past (year|paper)|listening|latihan)s?\d*\b", re.I)
 INFO = re.compile(r"\b(plans?|planning|schedule|briefing|guide(line)?s?|guidance|rubrics?|instructions?|group(s|ing| list)|name list|slots?|attendance|"
-                  r"template|assignments?|(mini)?[- ]?projects?|portal|manual|how to use|experiments?|IP sem|career sharing|syllabus|marks?|results?)\b", re.I)
+                  r"template|assignments?|(mini)?[- ]?projects?|portal|manual|user m\w+al|how to use|experiments?|IP sem|career sharing|syllabus|marks?|results?)\b", re.I)
 WEEK_NAME = re.compile(r"^(general|topic \d+|\d{1,2} [a-z]+ - \d{1,2} [a-z]+)$", re.I)
 GREETING = re.compile(r"^(dear\b.{0,30}|hi\b.{0,20}|attention\W*|week\W*\d+\W*|assalam.{0,40}|salam.{0,30})$", re.I)
 
@@ -145,7 +145,7 @@ def about(title, text):
 def note_type(title, link):
     if PRACTICE.search(title):
         return "practice"
-    if INFO.search(title):
+    if INFO.search(title) and not (link and re.search(r"\bguide\b", title, re.I)):
         return "info"
     return "media" if link else "lecture"
 
@@ -155,8 +155,8 @@ def headline(name, text):
     if not WEEK_NAME.match(name):
         return name
     for line in text.split("\n"):
-        line = dates.tidy(line)
-        if len(line) > 5 and not GREETING.match(line) and not line.startswith("http"):
+        line = dates.tidy(re.sub(r"\(?https?://\S+", "", line)).rstrip(" :")
+        if len(line) > 5 and not GREETING.match(line):
             return line if len(line) <= 90 else line[:88].rsplit(" ", 1)[0] + "…"
     return name
 
@@ -227,11 +227,15 @@ class Syncer:
         # Courses joined after the first refresh start with everything 'old', like the first refresh does.
         old_courses = {c["id"] for c in self.prev.get("courses", [])}
         for item in out["notes"]:
-            if item["id"] not in known:
-                baseline = first_ever or item["course"] not in old_courses
+            # Videos and pictures were not collected before format 2, so what was there already is not new.
+            just_supported = item["kind"] in ("video", "picture") and self.prev.get("format", 1) < 2
+            if item["id"] not in known or just_supported:
+                baseline = first_ever or item["course"] not in old_courses or just_supported
                 known[item["id"]] = 0 if baseline else self.now
             item["found"] = known[item["id"]]
             item["time"] = max(item["time"], item["found"])
+            week = item.pop("week", 0)
+            item["order"] = item["time"] or (week if week <= self.now else 0) or item.get("order", 0)
         # Moodle gives no date for text on the course page, so remember when the text last changed.
         before, texts = self.prev.get("texts", {}) if not first_ever else {}, {}
         for item in out["posts"]:
@@ -246,7 +250,8 @@ class Syncer:
             item["order"] = item["time"] or (item["week"] if item["week"] <= self.now else 0)
         out["texts"] = texts
         out["posts"].sort(key=lambda i: i["order"], reverse=True)
-        out["notes"].sort(key=lambda i: i["time"], reverse=True)
+        out["notes"].sort(key=lambda i: i.get("order", i["time"]), reverse=True)
+        out["format"] = 2
         out["first_seen"] = known
 
     # ------------------------------------------------------------ posts
@@ -392,11 +397,13 @@ class Syncer:
             week = self._week(name) or self._week(parent or "")
 
             def note(item_id, title, kind, url, time=0, files=(), link=None, text="", type=None):
-                notes.append({"id": item_id, "src": src, "course": cid, "title": title, "section": parent or name, "kind": kind, "time": time,
+                notes.append({"id": item_id, "src": src, "course": cid, "title": title, "section": parent or name, "kind": kind, "time": time, "week": week,
                               "files": list(files), "external": link if link and link.startswith("http") else None, "url": url,
                               "type": type or note_type(title, kind in ("url", "video", "picture")), "text": text[:3000]})
 
             def keep_videos(item_id, media, title, url, text=""):
+                for m in media:
+                    m["title"] = "" if "video player" in m["title"].lower() else m["title"]
                 for n, m in enumerate(m for m in media if m["kind"] == "video"):
                     own = "/pluginfile.php/" in m["url"]
                     label = title or dates.tidy(m["above"]).rstrip(":") or m["title"]
@@ -424,9 +431,9 @@ class Syncer:
                     self.registers[m.get("instance")] = {"id": m["id"], "course": cid, "title": title,
                                                          "url": m.get("url") or f"{self.api.root}/mod/attendance/view.php?id={m['id']}"}
                 elif kind == "label":
-                    title = "" if title.lower() in ("text and media area", "label") else title.rstrip(".")
+                    title = "" if title.lower() in ("text and media area", "label") or title.endswith("...") and text else title
                     if any(x["kind"] == "video" for x in media):
-                        keep_videos(item_id, media, title or next((x["title"] for x in media if x["title"] and "player" not in x["title"]), ""), url, text)
+                        keep_videos(item_id, media, title or next((x["title"] for x in media if x["title"] and "video player" not in x["title"].lower()), ""), url, text)
                     elif len(text) > 15:
                         self._notice(item_id, src, cid, title or headline("General", text), text, media, parent or name, url, week=week)
                     elif media:

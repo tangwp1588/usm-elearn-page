@@ -103,7 +103,7 @@ def scan(text, written, kind_of, not_on):
         start, end, timed = dated[n]
         kind, title, words = kind_of(line), tidy(line), _bare(line)
         off = CANCELLED.search(line)
-        if not kind and not off and not_on.search(line):
+        if not off and (not kind and not_on.search(line) or re.search(r"\breplaces?\b", line, re.I)):  # names the slot that no longer runs
             continue
         if off and (kind or CLASS_LINE.search(line) or len(words) < 25):
             kind, title = "event", title if re.search(r"\b(quiz|test|exam|kuiz|ujian)", line, re.I) else "Class cancelled"

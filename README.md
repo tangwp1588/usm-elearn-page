@@ -1,6 +1,6 @@
 # USM eLearn Tracker
 
-One dashboard for eLearn@USM, shared by your laptop and phone: latest posts, latest notes, submissions, and a timeline
+One dashboard for eLearn@USM, shared by your laptop and phone: announcements, notes and materials, submissions, and a timeline
 of quizzes, tests, deadlines and online classes, plus events you add yourself.
 
 This repository is only the program. It holds no personal data. Yours lives in a second, **private** repository called

@@ -292,3 +292,20 @@ def test_announcements_outside_forums(usm, tmp_path):
     usm.broken.add("core_course_get_contents:11")
     run.main(tmp_path)
     assert next(p for p in data(tmp_path)["posts"] if p["id"] == "section:900")["time"] == changed["time"]
+
+
+def test_replaced_slot_is_not_a_class():
+    assert found("This slot is to replace the lecture slot on 29th of December 2026.") == []
+    assert found("Replacement class on 29 December 2026, 8pm - 10pm")[0][:2] == ("class", "Replacement class")
+
+
+def test_videos_there_before_are_not_new(usm, tmp_path):
+    usm.course_page = True
+    run.main(tmp_path)
+    before = data(tmp_path)
+    del before["format"]
+    before["first_seen"]["note:72"] = usm.now
+    (tmp_path / "elearn.json").write_text(json.dumps(before), "utf-8")
+    run.main(tmp_path)
+    video = next(n for n in data(tmp_path)["notes"] if n["id"] == "note:72")
+    assert video["time"] == 0 and video["order"] > 0
