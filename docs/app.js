@@ -8,7 +8,7 @@ const ABOUT = {all: "All", test: "Tests", class: "Classes", work: "Assignments",
 const MATERIAL = {lecture: "Lecture notes", practice: "Practice", info: "Briefs and info", media: "Videos and links"};
 const shown = {posts: "all", notes: "lecture"};
 let state = null, last = "", tab = "todo", editing = null;
-const limits = {posts: 6, work: 8, attendance: 5};
+const limits = {work: 8, attendance: 5};
 const opened = new Set();
 
 // Everything from eLearn is added as text, never as HTML.
@@ -205,7 +205,7 @@ function tabsFor(id, labels, rows, typeOf) {
   const all = Object.keys(labels)[0] === "all", of = k => k === "all" ? rows : rows.filter(i => typeOf(i) === k);
   if (!of(shown[id]).length && rows.length) shown[id] = Object.keys(labels).find(k => of(k).length);
   $(id + "Tabs").replaceChildren(...Object.entries(labels).filter(([k]) => of(k).length).map(([k, label]) =>
-    h("button", {id: `${id}-${k}`, "aria-pressed": String(shown[id] === k), onclick: () => { shown[id] = k; if (id in limits) limits[id] = 6; draw(); }}, `${label} ${of(k).length}`,
+    h("button", {id: `${id}-${k}`, "aria-pressed": String(shown[id] === k), onclick: () => { shown[id] = k; draw(); }}, `${label} ${of(k).length}`,
       !(all && k === "all") && of(k).some(isFresh) && h("span", {className: "dot", role: "img", "aria-label": "has new items"}))));
   return of(shown[id]);
 }
@@ -219,44 +219,52 @@ function drawPosts() {
   $("postsRead").hidden = t.old || !t.rows.some(isFresh);
   $("postsRead").onclick = () => view(t.rows);
   const rows = t.old ? t.rows : tabsFor("posts", ABOUT, t.rows, p => p.about || "other");
-  list("posts", rows, p => t.row(p, [
+  byCourse("posts", t, rows, p => [
     h("p", {className: "title"}, opens(p, link(page(p.url), p.title)), isNew(p)),
-    h("p", {className: "meta"}, [code(p), p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p), p.where,
+    h("p", {className: "meta"}, [p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p), p.where,
       p.time ? when(p.time) : null].filter(Boolean).join(" · ")),
     postText(p, p.kind === "forum" ? "Read instructions" : "Read announcement"),
     (p.join || p.files.length > 0) && h("div", {className: "links"}, p.join && opens(p, link(p.join, "Class link")), files(p)),
     (p.posts || []).map(q => h("div", {className: "reply"}, h("p", null, opens(p, link(page(q.url), q.title))),
       h("p", {className: "meta"}, `${byline(q)} · ${when(q.time)}`), postText(q, "Read post", p),
-      q.files.length > 0 && h("div", {className: "links"}, files(q, p))))]), t.none || "No announcements from your lecturers yet.");
+      q.files.length > 0 && h("div", {className: "links"}, files(q, p))))], "No announcements from your lecturers yet.");
 }
 
-// Notes, one expandable group for each course. Which groups are open is remembered on this device.
-let groupsOpen = {};
-try { groupsOpen = JSON.parse(localStorage.getItem("groups")) || {}; } catch { /* start fresh */ }
 function drawNotes() {
-  const t = tickable("notes", (state.data.notes || []).filter(chosen)), groups = new Map();
+  const t = tickable("notes", (state.data.notes || []).filter(chosen));
   $("notesTabs").hidden = t.old || !t.rows.length;
   $("notesRead").hidden = t.old || !t.rows.some(isFresh);
   $("notesRead").onclick = () => view(t.rows);
   const rows = t.old ? t.rows : tabsFor("notes", MATERIAL, t.rows, n => n.type || "lecture");
-  for (const n of rows) groups.set(code(n), [...(groups.get(code(n)) || []), n]);
+  byCourse("notes", t, rows, n => [
+    h("p", {className: "title"}, opens(n, link(n.files.length === 1 ? fileUrl(n.files[0].url) : n.external || page(n.url), n.title)), isNew(n)),
+    h("p", {className: "meta"}, [NOTE[n.kind], n.section, n.time ? when(n.time) : null].filter(Boolean).join(" · ")),
+    n.files.length > 1 && fold(n, n.id, `${n.files.length} files`, h("div", {className: "links"}, files(n))),
+    n.text && n.type !== "lecture" && fold(n, n.id + ":text", "Read description", h("p", {className: "text"}, linkify(n.text)))], "No notes in your courses yet.");
+}
+
+// One expandable group for each course. The groups you open or close are remembered on this device.
+let groupsOpen = {};
+try { groupsOpen = JSON.parse(localStorage.getItem("groups")) || {}; } catch { /* start fresh */ }
+const autoOpen = new Set(); // groups opened for you stay open after you read what was new in them
+function byCourse(id, t, rows, draw1, empty) {
+  const groups = new Map();
+  for (const i of rows) groups.set(code(i), [...(groups.get(code(i)) || []), i]);
   const fresh = [...groups].filter(([, rows]) => rows.some(isFresh)).map(([c]) => c);
-  $("notes").replaceChildren(...[...groups].map(([c, rows], n) => {
-    const byDefault = fresh.length ? fresh.includes(c) : n === 0, isOpen = t.old || (groupsOpen[c] ?? byDefault);
-    const key = `notes ${shown.notes} ${c}`, most = limits[key] || 5, news = rows.filter(isFresh).length;
+  $(id).replaceChildren(...[...groups].map(([c, rows], n) => {
+    const mine = id === "notes" ? c : `${id} ${c}`, key = `${id} ${shown[id]} ${c}`;
+    if (!t.old && (fresh.length ? fresh.includes(c) : n === 0)) autoOpen.add(key);
+    const isOpen = t.old || (groupsOpen[mine] ?? autoOpen.has(key));
+    const most = limits[key] || 5, news = rows.filter(isFresh).length;
     return h("details", {className: "subject", open: isOpen},
-      h("summary", {id: "group-" + c, onclick: ev => {
-        groupsOpen[c] = !ev.currentTarget.parentElement.open;
+      h("summary", {id: `group-${id}-${c}`, onclick: ev => {
+        groupsOpen[mine] = !ev.currentTarget.parentElement.open;
         try { localStorage.setItem("groups", JSON.stringify(groupsOpen)); } catch { /* not remembered */ }
       }}, h("span", {className: "name"}, h("b", null, c), " ", courseName(c)), news > 0 && h("span", {className: "new"}, `${news} new`),
         h("span", {className: "count"}, String(rows.length))),
-      rows.slice(0, most).map(n => t.row(n, [
-        h("p", {className: "title"}, opens(n, link(n.files.length === 1 ? fileUrl(n.files[0].url) : n.external || page(n.url), n.title)), isNew(n)),
-        h("p", {className: "meta"}, [NOTE[n.kind], n.section, n.time ? when(n.time) : null].filter(Boolean).join(" · ")),
-        n.files.length > 1 && fold(n, n.id, `${n.files.length} files`, h("div", {className: "links"}, files(n))),
-        n.text && n.type !== "lecture" && fold(n, n.id + ":text", "Read description", h("p", {className: "text"}, linkify(n.text)))])),
-      rows.length > most && h("button", {className: "more", onclick: () => { limits[key] = most + 15; groupsOpen[c] = true; draw(); }}, `Show more (${rows.length - most})`));
-  }), ...(t.rows.length ? [] : [h("p", {className: "empty"}, t.none || "No notes in your courses yet.")]));
+      rows.slice(0, most).map(i => t.row(i, draw1(i))),
+      rows.length > most && h("button", {className: "more", onclick: () => { limits[key] = most + 15; groupsOpen[mine] = true; draw(); }}, `Show more (${rows.length - most})`));
+  }), ...(t.rows.length ? [] : [h("p", {className: "empty"}, t.none || empty)]));
 }
 
 function drawAttendance() {
