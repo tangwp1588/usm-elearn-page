@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 
-from . import dates
+from . import dates, files
 from .portal import ApiError, PortalOffline, TokenExpired
 
 log = logging.getLogger("tracker")
@@ -169,9 +169,11 @@ def video_key(url):
 class Syncer:
     """One refresh. A part that fails keeps its previous data and is reported, not dropped."""
 
-    def __init__(self, api, previous, now=None):
+    def __init__(self, api, previous, now=None, read_before=None):
         self.api, self.prev, self.now = api, previous or {}, int(now or time.time())
+        self.read_files = read_before or {}  # what was found in files at earlier refreshes
         self.failed, self.problems, self.found = set(), [], []
+        self.briefs = []  # assignment question papers
         self.notices = []  # announcements written outside the forums
         self.registers, self.sessions = {}, []  # attendance activities, and their dated sessions
 
@@ -213,6 +215,7 @@ class Syncer:
                 out["notes"] = self._keep_old("notes", self._notes(ids))
                 out["posts"] = self._keep_old("posts", posts + self.notices)
                 out["work"] = self._keep_old("work", self._assignments(ids) + self._quizzes(ids))
+                self._dates_in_files(out)
                 out["events"] = self._keep_old("events", self._with_found(self._calendar(ids), out["work"]))
                 out["attendance"] = self._keep_old("attendance", self._attendance())
         self._stamp_new(out)
@@ -345,16 +348,35 @@ class Syncer:
 
     def _with_found(self, events, work):
         """Add what was found, unless eLearn already lists the same kind of thing for that course and day."""
-        def key(course, kind, start):
-            return course, kind, (start + 8 * 3600) // DAY
+        def key(course, kind, start):  # LSP301 and its group courses share one plan
+            return self._code(course).split()[0], kind, (start + 8 * 3600) // DAY
         listed = {key(e["course"], e["type"], e["start"]) for e in events}
         listed |= {key(w["course"], w["type"], t) for w in work for t in (w["opens"], w["due"]) if t}
-        for f in sorted(self.found, key=lambda f: (f["all_day"], f["id"])):
+        listed |= {key(w["course"], "deadline", w["due"]) for w in work if w["due"]}
+        for f in sorted(self.found, key=lambda f: (f["all_day"], f["id"].startswith("file:"), -len(self._code(f["course"])), f["id"])):
             k = key(f["course"], f["type"], f["start"])
             if k not in listed:
                 listed.add(k)
                 events.append(f)
         return events
+
+    def _dates_in_files(self, out):
+        """Dates that only stand inside an uploaded file or a picture."""
+        if missing := files.missing_tools():
+            log.warning("not installed: %s", ", ".join(missing))
+            self.problems.append("Dates inside files and pictures")
+        listed = {}
+        for item in [*out["notes"], *out["posts"], *self.briefs]:
+            for f in item["files"]:
+                picture = f["name"].startswith("Picture: ")
+                listed.setdefault(f["url"].split("?")[0], {**f, "item": item, "where": f"a picture under {item['title']}" if picture else f"the file {item['title']}"})
+        reader = files.Reader(self.api.root, out["file_key"], self.read_files, self.now, lambda line: kind_from_words(line, None))
+        for f, name, hits in reader.run(list(listed.values())):
+            for h in hits:
+                if h["end"] >= self.now - 14 * DAY:
+                    self.found.append({**h, "id": f"file:{name}:{h['type']}:{h['start']}", "src": f["item"]["src"], "course": f["item"]["course"],
+                                       "text": "", "join": None, "url": f["item"]["url"], "found": f["where"]})
+        self.read_files = reader.memory()
 
     def _code(self, course_id):
         return self.courses.get(course_id, {}).get("code", "a course")
@@ -445,7 +467,8 @@ class Syncer:
                     self._notice(item_id, src, cid, title, text, media, parent or name, url, time=times, week=week)
                 elif kind in NOTE_MODULES:
                     self._look_for_date(title + "\n" + text, times, f"module:{m['id']}", src, cid, url, "a note")
-                    files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0} for c in contents
+                    files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0,
+                              "changed": c.get("timemodified") or 0} for c in contents
                              if c.get("type") == "file" and c.get("fileurl") and not c.get("isexternalfile")]
                     # Pages and books are meant to be read on eLearn.
                     note(item_id, title, kind, url, times, files if kind in ("resource", "folder") else [], link, text)
@@ -472,6 +495,10 @@ class Syncer:
                     "due": a.get("duedate") or 0, "cutoff": a.get("cutoffdate") or 0,
                     "extension": 0, "status": "unknown", "graded": False, "grade": "", "submitted_at": 0,
                     "url": f"{self.api.root}/mod/assign/view.php?id={a['cmid']}"}
+            papers = [*(a.get("introattachments") or []), *(a.get("introfiles") or [])]
+            if papers:
+                self.briefs.append({**item, "files": [{"name": p["filename"], "url": p["fileurl"], "changed": p.get("timemodified") or 0} for p in papers]})
+            self._look_for_date(to_text(a.get("intro")), self.now, item["id"], "assign", cid, item["url"], "an assignment")
             if a.get("nosubmissions"):
                 item["status"] = "offline"
             got = self._try(f"status:{a['id']}", f"Submission status of {item['title']}",

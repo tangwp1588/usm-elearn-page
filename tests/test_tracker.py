@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 
 from fake_usm import D, EMAIL, PASSWORD, Fake
-from tracker import dates, portal, run
+from tracker import dates, files, portal, run
 from tracker.sync import MEETING, NOT_ON, about, course_labels, headline, kind_from_words, note_type, read, short_code, to_text
 
 
@@ -310,3 +310,59 @@ def test_videos_there_before_are_not_new(usm, tmp_path):
     run.main(tmp_path)
     video = next(n for n in data(tmp_path)["notes"] if n["id"] == "note:72")
     assert video["time"] == 0 and video["order"] > 0
+
+
+NOW = datetime(2026, 12, 26, 12, tzinfo=dates.MALAYSIA).timestamp()
+
+
+def in_file(text):
+    def clock(s):
+        return datetime.fromtimestamp(s, dates.MALAYSIA).strftime("%d %b %H:%M")
+    return [(h["type"], h["title"], clock(h["start"]), clock(h["end"]), h["all_day"], h["week"]) for h in files.scan(text, NOW, lambda s: kind_from_words(s, None))]
+
+
+def test_schedule_picture():
+    text = ("Timeline for EEE332\n2026/2027\n13 23/12/2026 Wednesday 10-12 Test (Pulse Code Modulation) F2F\n14 28/12/2026 Monday 10-12 Lecture Online\n"
+            "Lesson 2 - Time Division Multiplexing\n14 30/12/2026 Wednesday 10-12 Lecture\nLesson 3 - Frequency Division Online\nMultiplexing\n"
+            "15 4/1/2027 Monday 10-12 Lecture F2F\nExam Revision\n16 11/1/2027 Monday 2-4 Test 2 F2F")
+    assert in_file(text) == [("class", "Online lecture: Lesson 2 - Time Division Multiplexing", "28 Dec 10:00", "28 Dec 12:00", False, False),
+                             ("class", "Online lecture: Lesson 3 - Frequency Division", "30 Dec 10:00", "30 Dec 12:00", False, False),
+                             ("test", "Test 2", "11 Jan 14:00", "11 Jan 16:00", False, False)]
+
+
+def test_course_plan_rows():
+    assert in_file("14 | 28.12.2026 - 03.01.2027 | Topic 8 Speaking | Speaking Test (25%) (1.1.2027 New Year") == [
+        ("test", "Speaking Test (25%)", "28 Dec 00:00", "03 Jan 23:59", True, True)]
+    assert in_file("Project report submission: 8 January 2027, 5pm") == [("deadline", "Project report submission", "08 Jan 17:00", "08 Jan 17:00", False, False)]
+
+
+@pytest.mark.parametrize("text", ["Test on 5 January", "Test 1 | 29 Oct 2026", "7 Jan 2027 Tutorial 6", "28.12.2026 - 03.01.2027 | Topic 8 Writing",
+                                  "Groups 1-10 | 5/1/2027 | Lecture", "Copyright 5 January 2027 all rights reserved"])
+def test_ordinary_lines_in_files(text):
+    assert in_file(text) == []
+
+
+def test_dates_inside_files(usm, tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "missing_tools", lambda: [])
+    pictures = []
+    monkeypatch.setattr(files, "_picture", lambda path: pictures.append(path) or [f"{usm.plan_day} Monday 10-12 Lecture Online"])
+    usm.course_page = usm.plan = True
+    run.main(tmp_path)
+    d = data(tmp_path)
+    found = {e["title"]: e for e in d["events"] if e["id"].startswith("file:")}
+    assert set(found) == {"Test 3 (20%)", "Online lecture"} and d["problems"] == []
+    assert found["Test 3 (20%)"]["found"] == "the file Course plan" and found["Online lecture"]["found"].startswith("a picture under ")
+    assert all(host == "elearning.usm.my" for host in usm.file_hosts)
+    # A file that has not changed is not opened again, and what it said is kept.
+    usm.file_hosts.clear()
+    reads = len(pictures)
+    run.main(tmp_path)
+    assert len(pictures) == reads and usm.file_hosts and {e["title"] for e in data(tmp_path)["events"] if e["id"].startswith("file:")} == set(found)
+    usm.plan = "gone"
+    run.main(tmp_path)
+    assert {e["title"] for e in data(tmp_path)["events"] if e["id"].startswith("file:")} == set(found)
+
+
+def test_missing_reader_is_reported(usm, tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "missing_tools", lambda: ["tesseract"])
+    assert run.main(tmp_path) == 0 and data(tmp_path)["problems"] == ["Dates inside files and pictures"]

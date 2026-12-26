@@ -136,3 +136,21 @@ def scan(text, written, kind_of, not_on):
         venue = next((tidy(s) for s in rest[:4] if "\U0001f4cd" in s or re.match(r"\W*(venue|tempat|lokasi)\b", s, re.I)), "")
         hits.append({"kind": kind, "title": title, "start": start, "end": end, "timed": timed, "venue": venue[:200], "after": "\n".join([line, *rest])})
     return hits
+
+
+def clock(text):
+    """Start and end in minutes after midnight, leaving out the dates."""
+    for pattern in DATES:
+        text = pattern.sub(" | ", text)
+    return _times(text)
+
+
+def every(text, written):
+    """Midnight of each date in a line that gives its year, in the order written."""
+    out = []
+    for pattern in DATES:
+        for m in pattern.finditer(text):
+            day = find(m.group(0), written) if m["y"] else None
+            if day:
+                out.append((m.start(), day[0] - (day[0] + 8 * 3600) % 86400))
+    return [day for _, day in sorted(out)]

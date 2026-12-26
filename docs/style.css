@@ -105,6 +105,8 @@ footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-block
 
 dialog{width:min(520px,calc(100vw - 24px));padding:26px;border:0;border-radius:14px;background:var(--bg);color:var(--ink)}
 dialog::backdrop{background:#150d1dbb}
+#inbox label{display:grid;grid-template-columns:32px minmax(0,1fr);margin:0;padding:12px 0;border-top:1px solid var(--line);font-weight:400;cursor:pointer}
+#inbox input{margin-top:3px}#inbox b{overflow-wrap:anywhere}
 .types{display:flex;flex-wrap:wrap;gap:6px}
 .types label{margin:0;font-weight:400}.types input{position:absolute;opacity:0;width:1px;min-height:0;height:1px}
 .types span{display:block;padding:7px 14px;border:1px solid var(--line);border-radius:19px;cursor:pointer}

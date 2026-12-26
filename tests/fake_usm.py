@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import time
+import zipfile
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import requests
@@ -19,7 +20,12 @@ class Fake:
         self.token, self.logins, self.bad_logins, self.sent_password_to = "tok1", 0, 0, set()
         self.extra_step, self.calls, self.late_note = False, [], False
         self.relay = "form"
+        self.plan, self.file_hosts = False, []
         self.typed, self.label, self.course_page = "Tutorial 9", "", False
+
+    @property
+    def plan_day(self):
+        return time.strftime("%d/%m/%Y", time.gmtime(self.now + 6 * D + 8 * H))
 
     @property
     def root(self):
@@ -117,6 +123,18 @@ class Fake:
             site = hashlib.md5((self.root + q["passport"]).encode()).hexdigest()
             packed = base64.b64encode(f"{site}:::{self.token}:::private1".encode()).decode()
             return 302, {"Location": f"moodlemobile://token={packed}"}, ""
+        if url.path.startswith(base + "/tokenpluginfile.php/filekey1/"):
+            self.file_hosts.append(url.hostname)
+            if self.plan and self.plan != "gone" and url.path.endswith("plan.docx"):
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, "w") as z:
+                    day = time.strftime("%d.%m.%Y", time.gmtime(self.now + 9 * D))
+                    row = "".join(f"<w:tc><w:p><w:t>{c}</w:t></w:p></w:tc>" for c in ("9", day, "Test 3 (20%)"))
+                    z.writestr("word/document.xml", "<w:p><w:t>" + "course plan words " * 40 + f"</w:t></w:p><w:tbl><w:tr>{row}</w:tr></w:tbl>")
+                return 200, {}, out.getvalue()
+            if self.plan and url.path.endswith("timeline.jpg"):
+                return 200, {}, b"picture"
+            return 404, {}, "no"
         if url.path == base + "/webservice/rest/server.php":
             return 200, {"Content-Type": "application/json"}, json.dumps(self.api(form, req))
         return 404, {}, "no"
@@ -196,11 +214,14 @@ class Fake:
         if self.late_note and cid == 13:
             mods.append({"id": 48, "modname": "resource", "name": "Old file added today", "contents": [file("old.pdf", n - 400 * D)]})
         summary = ""
+        if self.plan and cid == 13:
+            mods.append({"id": 49, "modname": "resource", "name": "Course plan", "contents": [file("plan.docx", n - 9 * D)]})
         if self.course_page and cid == 11:
             day = time.gmtime(n + 4 * D + 8 * H)
             summary = (f"<p>Attention!!!</p><p>Retake for Quiz 1</p><p>Date: {time.strftime('%d %B %Y', day)}</p><p>Time: 10:00 - 11:00 AM</p><p>Venue: Seminar Room</p>"
                        + ("<p>Bring a calculator</p>" if self.course_page == "changed" else "")
-                       + '<p>Part 1 video</p><video><a href="https://youtu.be/B6OFy3taIl4">B6OFy3taIl4</a></video>')
+                       + '<p>Part 1 video</p><video><a href="https://youtu.be/B6OFy3taIl4">B6OFy3taIl4</a></video>'
+                       + (f'<img src="{self.root}/webservice/pluginfile.php/9/course/section/9/timeline.jpg" alt="plan">' if self.plan else ""))
             mods += [{"id": 70, "modname": "page", "name": "Online class today", "description": "<p>Dear students,</p><p>Join https://meet.google.com/abc-defg-hij at 11am</p>",
                       "contents": [file("index.html", n - 3 * D)]},
                      {"id": 71, "modname": "lesson", "name": "Group formation", "description": "<p>Please register your group members this week.</p>"},

@@ -78,6 +78,8 @@ function progress(w) {
   return {tab: "todo", cls: "wait", text: w.type === "assignment" ? "Not submitted" : "Not attempted"};
 }
 
+let dismissed = [], showDismissed = false;
+const asFound = e => ({id: `${e.id.replace(/:\d+$/, "")}@${e.start}`, time: e.start});
 function upcoming() {
   const out = [], t = now();
   for (const w of state.data.work || []) {
@@ -91,9 +93,15 @@ function upcoming() {
     if (w.minutes) detail += `, ${w.minutes} min`;
     out.push({...w, start, end: Math.max(start, w.due), detail, done, tag: done ? progress(w).text : "", href: page(w.url)});
   }
+  // What you added yourself wins over the same thing found in a text or file.
+  const same = e => `${code(e).split(" ")[0]}|${e.type}|${dayStart(e.start)}`, own = new Set(state.mine.map(same)), gone = new Set(state.hidden);
+  dismissed = [];
   for (const e of [...(state.data.events || []), ...state.mine]) {
     if (e.end < t) continue;
     const mine = e.id.startsWith("mine:");
+    if (e.found && !e.week && own.has(same(e))) continue;
+    if (e.found && chosen(e) && gone.has(hideKey(asFound(e)))) { dismissed.push(e); if (!showDismissed) continue; }
+    if (e.week) { out.push({...e, detail: `some time from ${dayName(e.start)} to ${dayName(e.end)}`, href: page(e.url)}); continue; }
     if (e.all_day) { out.push({...e, mine, detail: "time not given", href: mine ? null : page(e.url)}); continue; }
     out.push({...e, mine, detail: time(e.start) + (e.end > e.start ? ` to ${dayStart(e.end) === dayStart(e.start) ? time(e.end) : when(e.end)}` : "")
       + (e.end === e.start && ["assignment", "deadline"].includes(e.type) ? midnight(e.start) : ""), href: mine ? null : page(e.url)});
@@ -105,14 +113,16 @@ function timelineItem(i) {
   const act = i.mine && [
     h("button", {onclick: () => toggleDone(i)}, i.done ? "Not done" : "Mark done"),
     h("button", {onclick: () => editEvent(i)}, "Edit")];
+  const off = i.found && dismissed.some(d => d.id === i.id);
   const live = i.start <= now();
   return h("div", {className: `item ${i.type}${i.done ? " done" : ""}`},
     h("p", {className: "title"}, i.href ? link(i.href, i.title) : i.title),
     h("p", {className: "meta"}, h("span", {className: "kind"}, KIND[i.type] || "Event"), code(i) && ` · ${code(i)}`, ` · ${i.detail} · `,
-      i.tag || h("span", {className: !i.done && i.start - now() < DAY ? "soon" : ""}, i.all_day ? dayGap(i.start) === 0 ? "today" : dayGap(i.start) === 1 ? "tomorrow" : left(i.start) : live ? "now" : left(i.start)),
+      i.tag || h("span", {className: !i.done && i.start - now() < DAY ? "soon" : ""}, i.week && live ? "this week" : i.all_day ? dayGap(i.start) === 0 ? "today" : dayGap(i.start) === 1 ? "tomorrow" : left(i.start) : live ? "now" : left(i.start)),
       i.mine && " · added by you", i.found && ` · found in ${i.found}, so check it`),
     i.text && h("p", {className: "text"}, linkify(i.text.length > 400 ? i.text.slice(0, 400) + "…" : i.text)),
-    (act || i.join) && h("div", {className: "links"}, i.join && link(i.join, "Join class"), act || []));
+    (act || i.join || i.found) && h("div", {className: "links"}, i.join && link(i.join, "Join class"), act || [],
+      i.found && h("button", {onclick: () => hide(asFound(i), !off)}, off ? "Show again" : "Not for me")));
 }
 
 function drawTimeline() {
@@ -128,11 +138,13 @@ function drawTimeline() {
     ...[...groups].map(([d, list]) => h("div", {className: "group", id: "d" + d},
       h("h3", null, dayGap(d) === 0 ? "Today" : dayGap(d) === 1 ? "Tomorrow" : F.wdl.format(at(d)), h("span", null, date(d))),
       h("div", null, list.map(timelineItem)))),
-    ...(items.length ? [] : [h("p", {className: "empty"}, "Nothing coming up. Use Add event for a quiz or test your lecturer only mentioned in class.")]));
+    ...(items.length ? [] : [h("p", {className: "empty"}, "Nothing coming up. Use Add event for a quiz or test your lecturer only mentioned in class.")]),
+    ...(dismissed.length ? [h("button", {className: "quiet", id: "dismissed", onclick: () => { showDismissed = !showDismissed; draw(); }},
+      showDismissed ? "Hide what is not for me" : `Not for me (${dismissed.length})`)] : []));
 
   $("strip").replaceChildren(...Array.from({length: 14}, (_, n) => {
     const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + n);
-    const s = d.getTime() / 1000, list = groups.get(s) || [], open = list.filter(i => !i.done), names = open.map(i => i.title).join(", ");
+    const s = d.getTime() / 1000, list = groups.get(s) || [], open = list.filter(i => !i.done && !i.week), names = open.map(i => i.title).join(", ");
     return h("button", {className: `day${n ? "" : " today"}${list.length ? "" : " none"}`, disabled: !list.length, title: names,
       "aria-label": `${F.wdl.format(d)} ${F.dm.format(d)}: ${names || "nothing due"}`, onclick: () => $("d" + s).scrollIntoView({block: "start"})},
       h("small", null, F.wd.format(d)), h("b", null, String(d.getDate())),
@@ -405,7 +417,7 @@ async function load() {
     if (state) draw(); else connect(e.message);
   }
 }
-function show() { $("welcome").hidden = true; $("app").hidden = false; draw(); }
+function show() { $("welcome").hidden = true; $("app").hidden = false; draw(); openInbox(); }
 function connect(message) {
   $("welcome").hidden = false; $("app").hidden = true;
   $("connectError").textContent = message || ""; $("connectError").hidden = !message;
@@ -464,6 +476,49 @@ $("eventForm").addEventListener("submit", async ev => {
   } catch (e) { eventError(e); }
   $("eventSave").disabled = false;
 });
+// ---- events sent here by the message reader: a link ending in #add=..., shown first and saved only if you agree
+
+let inbox = [];
+function readInbox(packed) {
+  const pad = n => String(n).padStart(2, "0"), courses = courseCodes();
+  return JSON.parse(decode(packed.replace(/-/g, "+").replace(/_/g, "/"))).slice(0, 30).map(e => {
+    const [, y, m, d] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(e.date), clock = /^([01]\d|2[0-3]):([0-5]\d)$/.test(e.time || "") ? e.time : "";
+    const day = new Date(y, m - 1, d, ...(clock ? clock.split(":") : [0, 0]).map(Number)), start = day.getTime() / 1000;
+    if (`${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}` !== e.date || !String(e.title || "").trim()) return null;
+    const minutes = clock ? Math.min(Math.max(Number(e.minutes) || 0, 0), 10080) : 1439;
+    return {id: "mine:" + crypto.randomUUID(), type: ["quiz", "test", "assignment", "class", "event"].includes(e.type) ? e.type : "event",
+      title: String(e.title).trim().slice(0, 200), course: courses.includes(e.course) ? e.course : "", start, end: start + minutes * 60,
+      text: String(e.text || "").trim().slice(0, 2000), done: false, all_day: !clock};
+  }).filter(Boolean);
+}
+function openInbox() {
+  const packed = sessionStorage.getItem("inbox");
+  if (!packed || !state || !token) return;
+  sessionStorage.removeItem("inbox");
+  try { inbox = readInbox(packed); } catch { inbox = []; }
+  if (!inbox.length) return notice("That link had no events the tracker could read.");
+  const day = e => `${code(e)}|${dayStart(e.start)}`, listed = new Map([...(state.data.events || []), ...state.mine, ...(state.data.work || []).filter(w => w.due).map(w => ({...w, start: w.due}))]
+    .filter(e => !e.found).map(e => [day(e), e.title]));
+  $("inbox").replaceChildren(...inbox.map((e, n) => {
+    const past = e.end < now(), known = listed.get(day(e));
+    return h("label", null, h("input", {type: "checkbox", value: String(n), checked: !past && !known, disabled: past, onchange: countInbox}),
+      h("span", null, h("b", null, e.title), h("span", {className: "meta"}, h("br"), [KIND[e.type], code(e) || "no course", F.wdl.format(at(e.start)) + " " + F.dmy.format(at(e.start)),
+        e.all_day ? "time not given" : time(e.start) + (e.end > e.start ? ` to ${time(e.end)}` : "")].join(" · "), e.text && h("br"), e.text),
+      past ? h("span", {className: "soon"}, h("br"), "Already over") : known && h("span", {className: "soon"}, h("br"), `Already on that day: ${known}`)));
+  }));
+  $("inboxError").hidden = true; countInbox(); $("inboxDialog").showModal();
+}
+const ticked = () => [...$("inbox").querySelectorAll("input:checked")].map(i => inbox[i.value]);
+function countInbox() { const n = ticked().length; $("inboxSave").textContent = `Add ${n || ""} event${n === 1 ? "" : "s"}`.replace("  ", " "); $("inboxSave").disabled = !n; }
+$("inboxForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const picked = ticked(), ids = picked.map(e => e.id);
+  $("inboxSave").disabled = true;
+  try { await change("mine", list => [...list.filter(x => !ids.includes(x.id)), ...picked]); $("inboxDialog").close(); }
+  catch (e) { $("inboxError").textContent = e.message; $("inboxError").hidden = false; }
+  $("inboxSave").disabled = false;
+});
+$("inboxCancel").addEventListener("click", () => $("inboxDialog").close());
 function eventError(e) { $("eventError").textContent = e.message; $("eventError").hidden = false; }
 $("eventDelete").addEventListener("click", async () => {
   if (!confirm(`Delete "${editing.title}"?`)) return;
@@ -509,9 +564,14 @@ $("disconnect").addEventListener("click", () => {
   localStorage.clear(); token = null; state = null; last = ""; connect();
 });
 
-const link0 = location.hash.match(/^#key=([\w-]+)$/);
-if (link0) { token = link0[1]; localStorage.setItem("token", token); }
-if (location.hash) history.replaceState(null, "", location.pathname);
+function readHash() {
+  const link0 = location.hash.match(/^#(key|add)=([\w-]+)$/);
+  if (link0 && link0[1] === "key") { token = link0[2]; localStorage.setItem("token", token); }
+  if (link0 && link0[1] === "add") sessionStorage.setItem("inbox", link0[2]);
+  if (location.hash) history.replaceState(null, "", location.pathname);
+}
+readHash();
+addEventListener("hashchange", () => { readHash(); openInbox(); });
 $("homeHint").hidden = !navigator.standalone;
 $("repoName").textContent = `${OWNER}/usm-elearn-tracker`;
 if (token) {

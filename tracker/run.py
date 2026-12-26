@@ -1,7 +1,8 @@
 """One refresh, started by GitHub Actions: python -m tracker.run <data folder>
 
 Reads USM_EMAIL and USM_PASSWORD from the environment (GitHub's encrypted secrets) and writes
-elearn.json (what the dashboard shows) and status.json (how the last refresh went).
+elearn.json (what the dashboard shows), status.json (how the last refresh went) and read-files.json (dates found inside
+uploaded files, so that each file is opened only once).
 """
 import json
 import logging
@@ -29,11 +30,13 @@ def write(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), "utf-8")
 
 
-def refresh(email, password, previous):
+def refresh(email, password, previous, read_before):
+    """(what the dashboard shows, what was found inside files)"""
     for wait in (*WAITS, None):
         try:
             auth = portal.sign_in(email, password)
-            return Syncer(Api(auth), previous).run()
+            syncer = Syncer(Api(auth), previous, read_before=read_before)
+            return syncer.run(), syncer.read_files
         except PortalOffline as e:
             if wait is None:
                 raise
@@ -53,7 +56,9 @@ def main(folder, scheduled=False):
     try:
         if not email or not password:
             raise LoginBlocked("The USM_EMAIL and USM_EMAIL_PASSWORD secrets are not set on GitHub yet.")
-        write(folder / "elearn.json", refresh(email, password, read(folder / "elearn.json")))
+        fresh, files = refresh(email, password, read(folder / "elearn.json"), read(folder / "read-files.json"))
+        write(folder / "elearn.json", fresh)
+        write(folder / "read-files.json", files)
     except WrongPassword as e:
         error, paused = f"USM did not accept the saved login: {e}", True
     except LoginBlocked as e:
