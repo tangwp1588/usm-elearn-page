@@ -94,7 +94,7 @@ details summary{cursor:pointer;color:var(--link);font-size:15px}
 .subject>summary{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 0;color:var(--ink);font-size:16px;list-style:none}
 .subject>summary::before{content:"";margin:0 6px 0 4px;transform:rotate(-45deg)}
 .subject[open]>summary::before{transform:rotate(45deg)}
-.subject .name{flex:1}.subject .new{margin:0;flex:none}
+.subject .name{flex:1}.subject>summary .new{margin:0;flex:none}
 .count{color:var(--soft);font-size:15px}
 .subject .row{margin-left:26px}.subject>.more{margin:4px 0 16px 26px}
 #qr{display:block;width:min(300px,100%);height:auto;margin:16px auto}
