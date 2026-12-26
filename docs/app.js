@@ -88,6 +88,7 @@ function upcoming() {
   for (const e of [...(state.data.events || []), ...state.mine]) {
     if (e.end < t) continue;
     const mine = e.id.startsWith("mine:");
+    if (e.all_day) { out.push({...e, detail: "time not given", href: page(e.url)}); continue; }
     out.push({...e, mine, detail: time(e.start) + (e.end > e.start ? ` to ${dayStart(e.end) === dayStart(e.start) ? time(e.end) : when(e.end)}` : "")
       + (e.end === e.start && ["assignment", "deadline"].includes(e.type) ? midnight(e.start) : ""), href: mine ? null : page(e.url)});
   }
@@ -102,7 +103,8 @@ function timelineItem(i) {
   return h("div", {className: `item ${i.type}${i.done ? " done" : ""}`},
     h("p", {className: "title"}, i.href ? link(i.href, i.title) : i.title),
     h("p", {className: "meta"}, h("span", {className: "kind"}, KIND[i.type] || "Event"), code(i) && ` · ${code(i)}`, ` · ${i.detail} · `,
-      i.tag || h("span", {className: !i.done && i.start - now() < DAY ? "soon" : ""}, live ? "now" : left(i.start)), i.mine && " · added by you"),
+      i.tag || h("span", {className: !i.done && i.start - now() < DAY ? "soon" : ""}, i.all_day ? dayGap(i.start) === 0 ? "today" : dayGap(i.start) === 1 ? "tomorrow" : left(i.start) : live ? "now" : left(i.start)),
+      i.mine && " · added by you", i.found && ` · found in ${i.found}, so check it`),
     i.text && h("p", {className: "text"}, linkify(i.text.length > 400 ? i.text.slice(0, 400) + "…" : i.text)),
     (act || i.join) && h("div", {className: "links"}, i.join && link(i.join, "Join class"), act || []));
 }

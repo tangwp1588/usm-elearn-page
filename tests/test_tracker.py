@@ -1,10 +1,11 @@
 import json
+from datetime import datetime
 
 import pytest
 
 from fake_usm import D, EMAIL, PASSWORD, Fake
-from tracker import portal, run
-from tracker.sync import kind_from_words, to_text
+from tracker import dates, portal, run
+from tracker.sync import kind_from_words, short_code, to_text
 
 
 @pytest.fixture
@@ -126,3 +127,52 @@ def test_to_text():
                                          ("Final report submission", "event"), ("Zoom lecture", "class"), ("Test cancelled", "event")])
 def test_kinds(title, kind):
     assert kind_from_words(title, "event") == kind
+
+
+WRITTEN = int(datetime(2026, 12, 24, tzinfo=dates.MALAYSIA).timestamp())
+
+
+@pytest.mark.parametrize("text, start, end", [
+    ("Test 2, 31 December 2026 (Thursday), 11am - 12.30pm", "2026-12-31 11:00", "2026-12-31 12:30"),
+    ("Quiz 3 on 5/1/2027 at 2-4pm", "2027-01-05 14:00", "2027-01-05 16:00"),
+    ("Kuiz 4: 7hb Januari, 9.30 pagi", "2027-01-07 09:30", "2027-01-07 09:30"),
+    ("Test on Jan 12, 2027 11 - 12.30pm", "2027-01-12 11:00", "2027-01-12 12:30"),
+    ("Online class 28 Dec 20:30-22:00", "2026-12-28 20:30", "2026-12-28 22:00"),
+    ("Exam 3rd January 12pm", "2027-01-03 12:00", "2027-01-03 12:00"),
+])
+def test_typed_dates(text, start, end):
+    s, e, has_time = dates.find(text, WRITTEN)
+    assert has_time and [datetime.fromtimestamp(t, dates.MALAYSIA).strftime("%Y-%m-%d %H:%M") for t in (s, e)] == [start, end]
+
+
+def test_typed_date_without_time():
+    s, _, has_time = dates.find("Test 1: Thursday 12.11.2026 DK1", WRITTEN)
+    assert not has_time and s == int(datetime(2026, 11, 12, tzinfo=dates.MALAYSIA).timestamp())
+
+
+@pytest.mark.parametrize("text", ["Test 2 chapters 3-4", "Quiz 31/31/2026", "Test marks 12.5/20", "Section 3.2.1 test", "Maybe a test at 3pm"])
+def test_not_a_date(text):
+    assert dates.find(text, WRITTEN) is None
+
+
+def test_typed_events_reach_the_timeline(usm, tmp_path):
+    day = datetime.fromtimestamp(usm.now + 6 * D, dates.MALAYSIA)
+    usm.typed = f"Test 2, {day.day} {day:%B} {day.year}, 11am - 12.30pm"
+    usm.label = f"<p>Welcome</p><p>Quiz 5: {day.day}/{day.month}/{day.year}</p>"
+    run.main(tmp_path)
+    found = {e["title"]: e for e in data(tmp_path)["events"] if e.get("found")}
+    assert found[usm.typed]["type"] == "test" and found[usm.typed]["found"] == "a note title" and len(found) == 2
+    usm.broken = {"core_course_get_contents:11"}
+    run.main(tmp_path)
+    assert usm.typed in [e["title"] for e in data(tmp_path)["events"]]
+
+
+def test_typed_event_already_on_calendar_is_not_repeated(usm, tmp_path):
+    day = datetime.fromtimestamp(usm.now + 5 * D, dates.MALAYSIA)  # the calendar already has Test 1 that day
+    usm.typed = f"Test 1: {day.day}.{day.month}.{day.year} DK1"
+    run.main(tmp_path)
+    assert not [e for e in data(tmp_path)["events"] if e.get("found")]
+
+
+def test_short_code():
+    assert [short_code(c) for c in ("EEE332-261-000", "LSP301-261-000/groupUU", "Orientation")] == ["EEE332", "LSP301", "Orientation"]

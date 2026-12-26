@@ -19,6 +19,7 @@ class Fake:
         self.token, self.logins, self.bad_logins, self.sent_password_to = "tok1", 0, 0, set()
         self.extra_step, self.calls, self.late_note = False, [], False
         self.relay = "form"
+        self.typed, self.label = "Tutorial 9", ""
 
     @property
     def root(self):
@@ -166,6 +167,8 @@ class Fake:
                     "filesize": 1000, "timecreated": t, "timemodified": t}
         mods = {11: [{"id": 41, "modname": "resource", "name": "Lecture 7: Root locus", "contents": [file("L7.pdf", n - D)]},
                      {"id": 42, "modname": "folder", "name": "Tutorial 3", "contents": [file("T3.pdf", n - 4 * D), file("T3 answers.docx", n - 3 * D)]},
+                     {"id": 50, "modname": "page", "name": self.typed, "contents": []},
+                     {"id": 51, "modname": "label", "name": "x", "description": self.label},
                      {"id": 43, "modname": "forum", "name": "Announcements"}, {"id": 44, "modname": "resource", "name": "Hidden", "uservisible": False}],
                 12: [{"id": 45, "modname": "url", "name": "Recorded lecture", "contents": [
                     {"type": "url", "filename": "x", "fileurl": "https://example.org/v", "timecreated": None, "timemodified": n - 2 * D}]},

@@ -18,6 +18,8 @@ This repository is only the program. It holds no personal data. Yours lives in a
 
 ## Good to know
 
+- Tests, quizzes and classes that a lecturer only mentions in a note title, on the course page or in an announcement are
+  added to the timeline when they include a date. They are marked "found in", so check them.
 - The USM password is a GitHub encrypted secret. It is only sent to `login.usm.my`, and the devices' key cannot read it.
 - After a rejected password the refresh pauses, so it cannot lock the USM account. Update the secret, then press
   **Refresh now**.

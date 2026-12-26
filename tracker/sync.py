@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 
+from . import dates
 from .portal import ApiError, PortalOffline, TokenExpired
 
 log = logging.getLogger("tracker")
@@ -66,6 +67,12 @@ def plain(name):
     return html.unescape(re.sub(r"<[^>]+>", "", name or "")).strip()
 
 
+def short_code(name):
+    """'EEE332-261-000' -> 'EEE332'"""
+    m = re.match(r"[A-Z]{2,4}\d{3}[A-Z]?\b", name)
+    return m.group(0) if m else name
+
+
 def kind_from_words(title, default):
     if NOT_ON.search(title):
         return default
@@ -80,7 +87,7 @@ class Syncer:
 
     def __init__(self, api, previous, now=None):
         self.api, self.prev, self.now = api, previous or {}, int(now or time.time())
-        self.failed, self.problems = set(), []
+        self.failed, self.problems, self.found = set(), [], []
 
     def _try(self, src, label, fn):
         try:
@@ -102,7 +109,7 @@ class Syncer:
         self.user_id = info["userid"]
         self.functions = {f["name"] for f in info.get("functions", [])}
         courses = [c for c in self.api.call("core_enrol_get_users_courses", userid=self.user_id) if not c.get("hidden")]
-        self.courses = {c["id"]: {"id": c["id"], "code": plain(c["shortname"]),
+        self.courses = {c["id"]: {"id": c["id"], "code": short_code(plain(c["shortname"])),
                                   "name": plain(c.get("displayname") or c["fullname"])} for c in courses}
         ids = list(self.courses)
         out = {"user": plain(info.get("fullname")), "site": self.api.root,
@@ -115,7 +122,7 @@ class Syncer:
                 out["posts"] = self._keep_old("posts", self._posts(ids))
                 out["notes"] = self._keep_old("notes", self._notes(ids))
                 out["work"] = self._keep_old("work", self._assignments(ids) + self._quizzes(ids))
-                out["events"] = self._keep_old("events", self._calendar(ids))
+                out["events"] = self._keep_old("events", self._with_found(self._calendar(ids), out["work"]))
         self._stamp_new(out)
         out["problems"] = sorted(set(self.problems))
         out["synced_at"] = self.now
@@ -152,10 +159,39 @@ class Syncer:
             return self._try(f"forum:{f['id']}", f"Posts in {self._code(f['course'])}", fetch) or []
         return [p for batch in self.pool.map(one, forums) for p in batch]
 
+    # ------------------------------------------------------------ dates typed into titles and posts
+
+    def _look_for_date(self, text, written, item_id, src, course, url, where):
+        """A test, quiz or class that a lecturer only wrote about, rather than adding it to eLearn's calendar."""
+        for n, line in enumerate(text.split("\n")):
+            kind = kind_from_words(line, None)
+            when = kind and dates.find(line, written or self.now)
+            if when and when[1] >= self.now - 14 * DAY:
+                self.found.append({"id": f"found:{item_id}:{n}", "src": src, "type": kind, "title": line.strip()[:140],
+                                   "course": course, "start": when[0], "end": when[1], "all_day": not when[2],
+                                   "text": "", "join": None, "url": url, "found": where})
+
+    def _with_found(self, events, work):
+        """Add what was found, unless eLearn already lists the same kind of thing for that course and day."""
+        def key(course, kind, start):
+            return course, kind, (start + 8 * 3600) // DAY
+        listed = {key(e["course"], e["type"], e["start"]) for e in events}
+        listed |= {key(w["course"], w["type"], t) for w in work for t in (w["opens"], w["due"]) if t}
+        for f in sorted(self.found, key=lambda f: (f["all_day"], f["id"])):
+            k = key(f["course"], f["type"], f["start"])
+            if k not in listed:
+                listed.add(k)
+                events.append(f)
+        return events
+
     def _code(self, course_id):
         return self.courses.get(course_id, {}).get("code", "a course")
 
     def _post(self, forum, d):
+        url = f"{self.api.root}/mod/forum/discuss.php?d={d['discussion']}"
+        if forum.get("type") == "news":  # only lecturers can post there
+            self._look_for_date(plain(d.get("name") or d["subject"]) + "\n" + to_text(d["message"]), d["created"],
+                                f"post:{d['discussion']}", f"forum:{forum['id']}", forum["course"], url, "a post")
         replied = d.get("numreplies", 0) > 0 and d["timemodified"] > d["created"] + 60
         return {"id": f"post:{d['discussion']}", "src": f"forum:{forum['id']}", "course": forum["course"],
                 "forum": plain(forum["name"]), "official": forum.get("type") == "news",
@@ -164,7 +200,7 @@ class Syncer:
                 "reply_by": plain(d.get("usermodifiedfullname")) if replied else "",
                 "replies": d.get("numreplies", 0),
                 "files": [{"name": a["filename"], "url": a["fileurl"]} for a in d.get("attachments") or []],
-                "url": f"{self.api.root}/mod/forum/discuss.php?d={d['discussion']}"}
+                "url": url}
 
     # ------------------------------------------------------------ notes
 
@@ -177,10 +213,18 @@ class Syncer:
         notes = []
         for section in self.api.call("core_course_get_contents", courseid=cid):
             for m in section.get("modules", []):
-                if m["modname"] not in NOTE_MODULES or m.get("uservisible") is False:
+                if m.get("uservisible") is False:
                     continue
                 contents = m.get("contents") or []
                 times = [t for c in contents for t in (c.get("timemodified"), c.get("timecreated")) if t]
+                if m["modname"] in NOTE_MODULES or m["modname"] == "label":
+                    label = m["modname"] == "label"
+                    self._look_for_date(to_text(m.get("description")) if label else plain(m["name"]), max(times, default=0),
+                                        f"module:{m['id']}", f"contents:{cid}", cid,
+                                        m.get("url") or f"{self.api.root}/course/view.php?id={cid}",
+                                        "the course page" if label else "a note title")
+                if m["modname"] not in NOTE_MODULES:
+                    continue
                 files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0}
                          for c in contents if c.get("type") == "file" and c.get("fileurl")
                          and not c.get("isexternalfile")]
