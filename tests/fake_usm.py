@@ -185,6 +185,8 @@ class Fake:
                      {"id": 42, "modname": "folder", "name": "Tutorial 3", "contents": [file("T3.pdf", n - 4 * D), file("T3 answers.docx", n - 3 * D)]},
                      {"id": 50, "modname": "page", "name": self.typed, "contents": []},
                      {"id": 51, "modname": "label", "name": "x", "description": self.label},
+                     {"id": 61, "modname": "attendance", "instance": 71, "name": "Attendance lectures"},
+                     {"id": 62, "modname": "attendance", "instance": 72, "name": "Attendance lab"},
                      {"id": 43, "modname": "forum", "name": "Announcements"}, {"id": 44, "modname": "resource", "name": "Hidden", "uservisible": False}],
                 12: [{"id": 45, "modname": "url", "name": "Recorded lecture", "contents": [
                     {"type": "url", "filename": "x", "fileurl": "https://example.org/v", "timecreated": None, "timemodified": n - 2 * D}]},
@@ -233,9 +235,13 @@ class Fake:
     def core_calendar_get_calendar_events(self, f):
         assert f["events[groupids][0]"] == "91" and f["events[courseids][0]"] == "11"
         n = self.now
-        def e(i, name, start, length, course, module=None, etype="course", text=""):
-            return {"id": i, "name": name, "timestart": start, "timeduration": length, "courseid": course, "modulename": module, "eventtype": etype, "description": text}
+        def e(i, name, start, length, course, module=None, etype="course", text="", instance=0):
+            return {"instance": instance, "id": i, "name": name, "timestart": start, "timeduration": length, "courseid": course, "modulename": module, "eventtype": etype, "description": text}
         return {"events": [e(1, "Assignment 2: PID tuning is due", n + 20 * H, 0, 11, "assign", "due"),
                            e(2, "Online class: Week 8", n + D + 2 * H, 2 * H, 12, None, "course", "<p>Join https://usm.webex.com/meet/abc.</p>"),
+                           e(6, "Attendance lectures", n - 30 * D, H, 11, "attendance", "attendance", "", 71),
+                           e(7, "Attendance lectures", n - 600, H, 11, "attendance", "attendance", "", 71),
+                           e(8, "Attendance lectures", n + 2 * D, H, 11, "attendance", "attendance", "", 71),
+                           e(9, "Old talk", n - 30 * D, H, 11),
                            e(3, "Test 1", n + 5 * D, H, 11), e(4, "Peer review closes", n + 9 * D, 0, 13, "workshop", "close"),
                            e(5, "Mid-semester break", n + 11 * D, 0, 1, None, "site")], "warnings": []}

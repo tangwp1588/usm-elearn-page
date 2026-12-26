@@ -45,16 +45,23 @@ header{background:var(--brand);color:#fff;padding-block:28px 26px}
 .chip.test,.chip.quiz{background:var(--sun);color:var(--sunink);font-weight:600}
 
 #notice{background:light-dark(#fff0df,#4a2a08);padding-block:12px}
-.filter{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding-top:22px}
-#showLabel{font-weight:600}
-#courses{display:flex;flex-wrap:wrap;gap:6px}
-#courses label{display:flex;align-items:center;gap:8px;margin:0;min-height:42px;padding:0 14px 0 12px;border:1px solid var(--line);border-radius:8px;font-weight:400;cursor:pointer}
-#courses label:has(:checked){background:var(--panel);border-color:var(--link);font-weight:600}
+.filter{padding-top:22px}
+#coursePick{width:min(480px,100%);border:1px solid light-dark(#8d8299,#7a6a8c);border-radius:8px}
+#coursePick>summary{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 14px;color:var(--ink);font-size:16px;list-style:none}
+#coursePick>summary::-webkit-details-marker,.subject>summary::-webkit-details-marker{display:none}
+#coursePick>summary::after{content:"";margin-left:auto}
+#coursePick>summary::after,.subject>summary::before{width:8px;height:8px;flex:none;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-2px,-2px)}
+#coursePick[open]>summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
+#courses{padding:4px 14px 12px;border-top:1px solid var(--line)}
+#courses label{display:flex;align-items:center;gap:12px;margin:0;min-height:44px;font-weight:400;cursor:pointer}
+#courses .links{gap:2px 20px;padding-top:6px}
+.links button:disabled{color:var(--soft);text-decoration:none}
 input[type=checkbox]{width:20px;height:20px;min-height:0;margin:0;flex:none;accent-color:var(--link);cursor:pointer}
 .head{display:flex;justify-content:space-between;align-items:center;min-height:44px;margin-bottom:8px}.head h2{margin:0}
 .tick{display:grid;grid-template-columns:32px minmax(0,1fr)}
 .tick>label{margin:-12px 0 -12px -12px;padding:14px 0 0 12px;cursor:pointer}
 
+.col{display:flex;flex-direction:column;gap:44px}
 main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:44px 56px;padding-block:26px 48px}
 .group{display:grid;grid-template-columns:92px minmax(0,1fr);gap:16px;padding:14px 0;border-top:1px solid var(--line);scroll-margin-top:16px}
 .group h3{font-size:15px;line-height:1.35}.group h3 span{display:block;font-weight:400;color:var(--soft)}
@@ -83,6 +90,13 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:44px 
 details summary{cursor:pointer;color:var(--link);font-size:15px}
 .reply{margin-top:10px;padding-left:16px}
 .more{margin-top:12px}
+.subject{border-top:1px solid var(--line)}
+.subject>summary{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 0;color:var(--ink);font-size:16px;list-style:none}
+.subject>summary::before{content:"";margin:0 6px 0 4px;transform:rotate(-45deg)}
+.subject[open]>summary::before{transform:rotate(45deg)}
+.subject .name{flex:1}.subject .new{margin:0;flex:none}
+.count{color:var(--soft);font-size:15px}
+.subject .row{margin-left:26px}.subject>.more{margin:4px 0 16px 26px}
 #qr{display:block;width:min(300px,100%);height:auto;margin:16px auto}
 #phoneDialog p{margin-top:8px}
 footer label{margin:0;font-weight:400}footer select{width:auto}
@@ -98,7 +112,7 @@ dialog::backdrop{background:#150d1dbb}
 .pair{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:12px}
 .buttons{display:flex;gap:8px;margin-top:22px}
 
-@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}
+@media(max-width:860px){main{display:flex;flex-direction:column}.col{display:contents}.s1{order:1}.s2{order:2}.s3{order:3}.s4{order:4}.s5{order:5}
 .day{min-height:62px;padding:6px;align-items:center;text-align:center}
 .chip{width:9px;height:9px;padding:0;border-radius:50%;text-indent:20px;flex:none}}
 @media(max-width:560px){#strip{grid-template-columns:repeat(7,minmax(0,1fr))}.group{grid-template-columns:86px minmax(0,1fr);gap:10px}

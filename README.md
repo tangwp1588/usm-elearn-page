@@ -21,6 +21,7 @@ This repository is only the program. It holds no personal data. Yours lives in a
 - Tests, quizzes and classes that a lecturer only mentions in a note title, on the course page or in an announcement are
   added to the timeline when they include a date. They are marked "found in", so check them.
 - Posts come from lecturers only. A discussion forum is one row, not one row for every student's post.
+- **Attendance** lists sessions as of the last refresh. If a lecturer opens one during class, press **Refresh now**.
 - Tick a post or note to hide it. **Hidden** brings it back. A hidden item returns by itself when a lecturer adds something
   newer to it. Hidden items and ticked courses are the same on all your devices.
 - **Mark as done** hides an overdue submission from the to-do list on all your devices. It does not submit anything to eLearn.

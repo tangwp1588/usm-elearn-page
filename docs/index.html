@@ -45,20 +45,27 @@
   <div id="notice" role="status" hidden></div>
 
   <div class="filter">
-    <span id="showLabel">Show</span>
-    <div id="courses" role="group" aria-labelledby="showLabel"></div>
+    <details id="coursePick">
+      <summary>Courses shown: <b id="courseSummary"></b></summary>
+      <div id="courses" role="group" aria-label="Courses to show"></div>
+    </details>
     <p id="noCourses" class="small" hidden>No courses are ticked, so only things without a course are shown.</p>
   </div>
 
   <main>
-    <section class="timeline"><h2>Coming up</h2><div id="timeline"></div></section>
-    <section class="work">
-      <h2>Submissions</h2>
-      <div class="tabs" id="tabs" role="group" aria-label="Filter submissions"></div>
-      <div id="work"></div>
-    </section>
-    <section><div class="head"><h2>Latest posts</h2><button class="quiet" id="postsHidden" hidden></button></div><div id="posts"></div></section>
-    <section><div class="head"><h2>Latest notes</h2><button class="quiet" id="notesHidden" hidden></button></div><div id="notes"></div></section>
+    <div class="col">
+      <section class="s1"><h2>Coming up</h2><div id="timeline"></div></section>
+      <section class="s3"><h2>Attendance</h2><div id="attendance"></div></section>
+      <section class="s4"><div class="head"><h2>Latest posts</h2><button class="quiet" id="postsHidden" hidden></button></div><div id="posts"></div></section>
+    </div>
+    <div class="col">
+      <section class="s2">
+        <h2>Submissions</h2>
+        <div class="tabs" id="tabs" role="group" aria-label="Filter submissions"></div>
+        <div id="work"></div>
+      </section>
+      <section class="s5"><div class="head"><h2>Latest notes</h2><button class="quiet" id="notesHidden" hidden></button></div><div id="notes"></div></section>
+    </div>
   </main>
 
   <footer>

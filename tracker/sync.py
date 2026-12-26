@@ -73,6 +73,17 @@ def short_code(name):
     return m.group(0) if m else name
 
 
+def course_labels(shortnames):
+    """Short codes, kept apart when two courses share one: 'LSP301' and 'LSP301 Group UU'."""
+    labels = []
+    for name in shortnames:
+        label = short_code(name)
+        if label in labels and "/" in name:
+            label += " " + re.sub(r"^group[ _-]*", "Group ", name.split("/", 1)[1].strip(), flags=re.I)
+        labels.append(name if label in labels else label)
+    return labels
+
+
 def kind_from_words(title, default):
     if NOT_ON.search(title):
         return default
@@ -88,6 +99,7 @@ class Syncer:
     def __init__(self, api, previous, now=None):
         self.api, self.prev, self.now = api, previous or {}, int(now or time.time())
         self.failed, self.problems, self.found = set(), [], []
+        self.registers, self.sessions = {}, []  # attendance activities, and their dated sessions
 
     def _try(self, src, label, fn):
         try:
@@ -110,13 +122,16 @@ class Syncer:
         self.user_id = info["userid"]
         self.functions = {f["name"] for f in info.get("functions", [])}
         courses = [c for c in self.api.call("core_enrol_get_users_courses", userid=self.user_id) if not c.get("hidden")]
-        self.courses = {c["id"]: {"id": c["id"], "code": short_code(plain(c["shortname"])),
-                                  "name": plain(c.get("displayname") or c["fullname"])} for c in courses}
+        # The main course first, so that it keeps the plain code and its groups get the longer one.
+        courses.sort(key=lambda c: ("/" in c["shortname"], c["id"]))
+        labels = course_labels([plain(c["shortname"]) for c in courses])
+        self.courses = {c["id"]: {"id": c["id"], "code": label, "name": plain(c.get("displayname") or c["fullname"])}
+                        for c, label in zip(courses, labels)}
         ids = list(self.courses)
         out = {"user": plain(info.get("fullname")), "site": self.api.root,
                # Opens this student's files and nothing else; the dashboard needs it for one-tap notes.
                "file_key": info.get("userprivateaccesskey") or "",
-               "courses": list(self.courses.values()), "posts": [], "notes": [], "work": [], "events": []}
+               "courses": list(self.courses.values()), "posts": [], "notes": [], "work": [], "events": [], "attendance": []}
         if ids:
             # Three at a time: quick, without hammering the university server.
             with ThreadPoolExecutor(3) as self.pool:
@@ -124,6 +139,7 @@ class Syncer:
                 out["notes"] = self._keep_old("notes", self._notes(ids))
                 out["work"] = self._keep_old("work", self._assignments(ids) + self._quizzes(ids))
                 out["events"] = self._keep_old("events", self._with_found(self._calendar(ids), out["work"]))
+                out["attendance"] = self._keep_old("attendance", self._attendance())
         self._stamp_new(out)
         out["problems"] = sorted(set(self.problems))
         out["synced_at"] = self.now
@@ -262,6 +278,9 @@ class Syncer:
                                         f"module:{m['id']}", f"contents:{cid}", cid,
                                         m.get("url") or f"{self.api.root}/course/view.php?id={cid}",
                                         "the course page" if label else "a note title")
+                if m["modname"] == "attendance":
+                    self.registers[m.get("instance")] = {"id": m["id"], "course": cid, "title": plain(m["name"]),
+                                                         "url": m.get("url") or f"{self.api.root}/mod/attendance/view.php?id={m['id']}"}
                 if m["modname"] not in NOTE_MODULES:
                     continue
                 files = [{"name": c["filename"], "url": c["fileurl"], "size": c.get("filesize") or 0}
@@ -352,6 +371,18 @@ class Syncer:
 
     # ------------------------------------------------------------ calendar
 
+    def _attendance(self):
+        """Every attendance session, plus attendance pages that have no session yet."""
+        rows = [{"id": s["id"].replace("event:", "attendance:"), "src": "calendar", "course": s["course"], "title": s["title"],
+                 "start": s["start"], "end": s["end"], "url": s["url"]} for s in self.sessions]
+        used = {s["register"] for s in self.sessions}
+        # Without the calendar, only pages already known to have no session can be listed as such.
+        before = {r["id"] for r in self.prev.get("attendance", [])}
+        rows += [{"id": f"register:{r['id']}", "src": f"contents:{r['course']}", "course": r["course"], "title": r["title"],
+                  "start": 0, "end": 0, "url": r["url"]} for n, r in self.registers.items()
+                 if n not in used and ("calendar" not in self.failed or f"register:{r['id']}" in before)]
+        return sorted(rows, key=lambda r: r["start"], reverse=True)
+
     def _calendar(self, ids):
         def fetch():
             events = {"courseids": ids}
@@ -363,7 +394,7 @@ class Syncer:
                 events["groupids"] = groups
             return self.api.call("core_calendar_get_calendar_events", events=events,
                                  options={"userevents": True, "siteevents": True, "ignorehidden": True,
-                                          "timestart": self.now - 14 * DAY, "timeend": self.now + 240 * DAY})["events"]
+                                          "timestart": self.now - 200 * DAY, "timeend": self.now + 240 * DAY})["events"]
         out = []
         for e in self._try("calendar", "Calendar", fetch) or []:
             module, etype = e.get("modulename") or "", e.get("eventtype") or ""
@@ -380,9 +411,16 @@ class Syncer:
             text = to_text(e.get("description"))
             link = re.search(r"https?://[^\s<>()]*(?:webex|zoom|meet\.google|teams\.microsoft|teams\.live)[^\s<>()]*", text)
             cid = e.get("courseid")
-            out.append({"id": f"event:{e['id']}", "src": "calendar", "type": kind, "title": title,
+            event = {"id": f"event:{e['id']}", "src": "calendar", "type": kind, "title": title,
                         "course": cid if cid in self.courses else None, "start": e["timestart"],
                         "end": e["timestart"] + (e.get("timeduration") or 0), "text": text[:1500],
                         "join": link.group(0) if link else None,
-                        "url": f"{self.api.root}/calendar/view.php?view=day&time={e['timestart']}"})
+                        "url": f"{self.api.root}/calendar/view.php?view=day&time={e['timestart']}"}
+            if module == "attendance":
+                register = self.registers.get(e.get("instance"))
+                if register:
+                    event["url"] = register["url"]  # the page where attendance is signed
+                self.sessions.append({**event, "register": e.get("instance")})
+            if event["end"] >= self.now - 14 * DAY:
+                out.append(event)
         return out

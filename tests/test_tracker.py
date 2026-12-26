@@ -5,7 +5,7 @@ import pytest
 
 from fake_usm import D, EMAIL, PASSWORD, Fake
 from tracker import dates, portal, run
-from tracker.sync import kind_from_words, short_code, to_text
+from tracker.sync import course_labels, kind_from_words, short_code, to_text
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_refresh(usm, tmp_path):
     assert work["Group poster"]["status"] == "submitted"
     assert work["Quiz 1"]["status"] == "submitted" and work["Online Test 1"]["type"] == "test"
     events = {e["title"]: e for e in d["events"]}
-    assert set(events) == {"Online class: Week 8", "Test 1", "Peer review closes", "Mid-semester break"}
+    assert set(events) == {"Attendance lectures", "Online class: Week 8", "Test 1", "Peer review closes", "Mid-semester break"}
     assert events["Online class: Week 8"]["join"].startswith("https://usm.webex.com/meet/abc")
     assert events["Test 1"]["type"] == "test" and events["Mid-semester break"]["type"] == "event"
     assert d["posts"][0]["title"] == "Test 1 venue & seating" and d["notes"][0]["title"] == "Lecture 7: Root locus"
@@ -190,6 +190,23 @@ def test_typed_event_already_on_calendar_is_not_repeated(usm, tmp_path):
     usm.typed = f"Test 1: {day.day}.{day.month}.{day.year} DK1"
     run.main(tmp_path)
     assert not [e for e in data(tmp_path)["events"] if e.get("found")]
+
+
+def test_attendance(usm, tmp_path):
+    run.main(tmp_path)
+    d = data(tmp_path)
+    assert [(a["title"], (a["start"] - usm.now) // D if a["start"] else None) for a in d["attendance"]] == [
+        ("Attendance lectures", 2), ("Attendance lectures", -1), ("Attendance lectures", -30), ("Attendance lab", None)]
+    assert d["attendance"][0]["url"].endswith("/mod/attendance/view.php?id=61")
+    assert len([e for e in d["events"] if e["title"] == "Attendance lectures"]) == 2  # older ones stay out of the timeline data
+    usm.broken = {"core_calendar_get_calendar_events"}
+    run.main(tmp_path)
+    assert sorted(a["id"] for a in data(tmp_path)["attendance"]) == sorted(a["id"] for a in d["attendance"])
+
+
+def test_same_code_is_two_courses():
+    assert course_labels(["EEE320-261-000", "LSP301-261-000", "LSP301-261-000/groupUU", "LSP301-262-000"]) == [
+        "EEE320", "LSP301", "LSP301 Group UU", "LSP301-262-000"]
 
 
 def test_short_code():

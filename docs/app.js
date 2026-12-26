@@ -5,7 +5,7 @@ const DAY = 86400;
 const KIND = {quiz: "Quiz", test: "Test", assignment: "Assignment", class: "Online class", deadline: "Deadline", event: "Event"};
 const NOTE = {resource: "File", folder: "Folder", url: "Link", page: "Page", book: "Book"};
 let state = null, last = "", tab = "todo", editing = null;
-const limits = {posts: 6, notes: 8, work: 8};
+const limits = {posts: 6, work: 8, attendance: 5};
 const opened = new Set();
 
 // Everything from eLearn is added as text, never as HTML.
@@ -166,16 +166,15 @@ async function hide(i, on) {
   try { await change("hidden", list => [...list.filter(k => k.startsWith(state.data.site + "|") && !k.startsWith(same)), ...(on ? [key] : [])]); }
   catch (e) { notice(e.message); }
 }
-function hideable(id, rows, draw1, empty) {
+function tickable(id, rows) {
   const marks = new Set(state.hidden), hidden = rows.filter(i => marks.has(hideKey(i)));
   if (!hidden.length) showHidden[id] = false;
   const old = showHidden[id];
-  list(id, old ? hidden : rows.filter(i => !marks.has(hideKey(i))), i => h("div", {className: "row tick"},
-    h("label", {title: old ? "Untick to show again" : "Tick to hide"},
-      h("input", {type: "checkbox", checked: old, "aria-label": `Hide ${i.title}`, onchange: ev => hide(i, ev.target.checked)})),
-    h("div", null, draw1(i))), hidden.length ? "All hidden." : empty);
   $(id + "Hidden").hidden = !hidden.length;
   $(id + "Hidden").textContent = old ? "Back to latest" : `Hidden (${hidden.length})`;
+  return {old, rows: old ? hidden : rows.filter(i => !marks.has(hideKey(i))), none: hidden.length ? "All hidden." : "",
+    row: (i, kids) => h("div", {className: "row tick"}, h("label", {title: old ? "Untick to show again" : "Tick to hide"},
+      h("input", {type: "checkbox", checked: old, "aria-label": `Hide ${i.title}`, onchange: ev => hide(i, ev.target.checked)})), h("div", null, kids))};
 }
 const isNew = i => Math.max(i.time, i.found || 0) > now() - 2 * DAY && h("span", {className: "new"}, "New");
 const files = i => i.files.map(f => link(fileUrl(f.url), f.name));
@@ -186,7 +185,8 @@ function postText(p, label) {
 }
 const byline = p => p.reply_by ? `reply from ${p.reply_by}` : p.author;
 function drawPosts() {
-  hideable("posts", (state.data.posts || []).filter(p => p.kind && chosen(p)), p => [
+  const t = tickable("posts", (state.data.posts || []).filter(p => p.kind && chosen(p)));
+  list("posts", t.rows, p => t.row(p, [
     h("p", {className: "title"}, link(page(p.url), p.title), isNew(p)),
     h("p", {className: "meta"}, [code(p), p.kind === "forum" ? `Discussion forum, ${p.topics} topic${p.topics === 1 ? "" : "s"}` : byline(p),
       p.time ? when(p.time) : null].filter(Boolean).join(" · ")),
@@ -194,24 +194,54 @@ function drawPosts() {
     p.files.length > 0 && h("div", {className: "links"}, files(p)),
     (p.posts || []).map(q => h("div", {className: "reply"}, h("p", null, link(page(q.url), q.title)),
       h("p", {className: "meta"}, `${byline(q)} · ${when(q.time)}`), postText(q, "Read post"),
-      q.files.length > 0 && h("div", {className: "links"}, files(q))))], "No posts from your lecturers yet.");
+      q.files.length > 0 && h("div", {className: "links"}, files(q))))]), t.none || "No posts from your lecturers yet.");
 }
 
+// Notes, one expandable group for each course. Which groups are open is remembered on this device.
+let groupsOpen = {};
+try { groupsOpen = JSON.parse(localStorage.getItem("groups")) || {}; } catch { /* start fresh */ }
 function drawNotes() {
-  hideable("notes", (state.data.notes || []).filter(chosen), n => [
-    h("p", {className: "title"}, n.files.length === 1 ? link(files(n)[0].href, n.title)
-      : link(n.external || page(n.url), n.title), isNew(n)),
-    h("p", {className: "meta"}, [code(n), NOTE[n.kind], n.section, n.time ? when(n.time) : null].filter(Boolean).join(" · ")),
-    n.files.length > 1 && h("details", {open: opened.has(n.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](n.id)},
-      h("summary", null, `${n.files.length} files`), h("div", {className: "links"}, files(n)))], "No notes in your courses yet.");
+  const t = tickable("notes", (state.data.notes || []).filter(chosen)), groups = new Map();
+  for (const n of t.rows) groups.set(code(n), [...(groups.get(code(n)) || []), n]);
+  const fresh = [...groups].filter(([, rows]) => rows.some(isNew)).map(([c]) => c);
+  $("notes").replaceChildren(...[...groups].map(([c, rows], n) => {
+    const byDefault = fresh.length ? fresh.includes(c) : n === 0, isOpen = t.old || (groupsOpen[c] ?? byDefault);
+    const key = "notes " + c, most = limits[key] || 5, news = rows.filter(isNew).length;
+    return h("details", {className: "subject", open: isOpen},
+      h("summary", {id: "group-" + c, onclick: ev => {
+        groupsOpen[c] = !ev.currentTarget.parentElement.open;
+        try { localStorage.setItem("groups", JSON.stringify(groupsOpen)); } catch { /* not remembered */ }
+      }}, h("span", {className: "name"}, h("b", null, c), " ", courseName(c)), news > 0 && h("span", {className: "new"}, `${news} new`),
+        h("span", {className: "count"}, String(rows.length))),
+      rows.slice(0, most).map(n => t.row(n, [
+        h("p", {className: "title"}, n.files.length === 1 ? link(files(n)[0].href, n.title) : link(n.external || page(n.url), n.title), isNew(n)),
+        h("p", {className: "meta"}, [NOTE[n.kind], n.section, n.time ? when(n.time) : null].filter(Boolean).join(" · ")),
+        n.files.length > 1 && h("details", {open: opened.has(n.id), ontoggle: e => opened[e.target.open ? "add" : "delete"](n.id)},
+          h("summary", null, `${n.files.length} files`), h("div", {className: "links"}, files(n)))])),
+      rows.length > most && h("button", {className: "more", onclick: () => { limits[key] = most + 15; groupsOpen[c] = true; draw(); }}, `Show more (${rows.length - most})`));
+  }), ...(t.rows.length ? [] : [h("p", {className: "empty"}, t.none || "No notes in your courses yet.")]));
 }
 
+function drawAttendance() {
+  const t = now(), rank = a => !a.start ? 3 : a.end < t ? 2 : a.start <= t ? 0 : 1;
+  const rows = (state.data.attendance || []).filter(chosen).sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? a.start - b.start : b.start - a.start));
+  list("attendance", rows, a => {
+    const r = rank(a);
+    return h("div", {className: "row"},
+      h("div", {className: "split"}, h("p", {className: "title"}, link(page(a.url), a.title)),
+        r < 2 && h("span", {className: `state ${r ? "wait" : "bad"}`}, r ? left(a.start) : "Open now")),
+      h("p", {className: "meta"}, [code(a), a.start ? `${dayName(a.start)}, ${time(a.start)}${a.end > a.start ? ` to ${time(a.end)}` : ""}` : "no session listed"].filter(Boolean).join(" · ")));
+  }, "No attendance posted in your courses yet.");
+}
 function draw() {
   const d = state.data, focused = document.activeElement && document.activeElement.id;
   const codes = courseCodes(), on = codes.filter(c => !state.off.includes(c));
-  $("courses").replaceChildren(...codes.map(c => h("label", {title: ((d.courses || []).find(x => x.code === c) || {}).name},
-    h("input", {type: "checkbox", id: "course-" + c, checked: on.includes(c), onchange: ev => setCourses([c], ev.target.checked)}), h("span", null, c))),
-    ...(on.length < codes.length ? [h("button", {className: "quiet", id: "allCourses", onclick: () => setCourses(codes, true)}, "Show all")] : []));
+  $("courseSummary").textContent = !on.length ? "none" : on.length === codes.length ? `all ${codes.length}` : on.length < 4 ? on.join(", ") : `${on.length} of ${codes.length}`;
+  $("courses").replaceChildren(...codes.map(c => h("label", null,
+    h("input", {type: "checkbox", id: "course-" + c, checked: on.includes(c), onchange: ev => setCourses([c], ev.target.checked)}),
+    h("span", null, h("b", null, c), " ", courseName(c)))),
+    h("div", {className: "links"}, h("button", {id: "allCourses", disabled: on.length === codes.length, onclick: () => setCourses(codes, true)}, "Tick all"),
+      h("button", {id: "clearCourses", disabled: !on.length, onclick: () => setCourses(codes, false)}, "Untick all")));
   $("noCourses").hidden = !codes.length || on.length > 0;
   $("status").textContent = running ? "Refreshing from eLearn. This takes a minute or two."
     : `${d.synced_at ? `Updated ${when(d.synced_at)}` : "Not updated yet"}. Next refresh ${dayName(nextRefresh())}, around ${time(nextRefresh())}.`;
@@ -222,8 +252,15 @@ function draw() {
     : parts.length ? `eLearn did not return everything, so older information is shown for: ${parts.slice(0, 4).join(", ")}${parts.length > 4 ? ` and ${parts.length - 4} more` : ""}.` : "");
   $("who").textContent = d.user ? `eLearn account: ${d.user}` : "";
   $("openIn").value = inApp() ? "app" : "browser";
-  drawTimeline(); drawWork(); drawPosts(); drawNotes();
+  drawTimeline(); drawWork(); drawAttendance(); drawPosts(); drawNotes();
   if (focused && $(focused) && document.activeElement !== $(focused)) $(focused).focus({preventScroll: true});
+}
+// "EEE378 ELEKTRONIK DIGIT II (DIGITAL ELECTRONICS II)" -> "Digital Electronics II"
+function courseName(c) {
+  const full = ((state.data.courses || []).find(x => x.code === c) || {}).name || "", inside = full.match(/\(([^)]+)\)/);
+  const name = inside ? inside[1] : full.replace(c, "").trim();
+  return name !== name.toUpperCase() ? name : name.toLowerCase().replace(/[a-z]+/g, w => /^(i{1,3}|iv|vi{0,3})$/.test(w) ? w.toUpperCase()
+    : /^(and|of|the|for|in|to|dan)$/.test(w) ? w : w[0].toUpperCase() + w.slice(1));
 }
 const courseCodes = () => [...new Set([...(state.data.courses || []).map(c => c.code), ...state.mine.map(e => e.course)].filter(Boolean))].sort();
 async function setCourses(codes, show) {
