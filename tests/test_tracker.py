@@ -103,6 +103,7 @@ def test_wrong_password_is_tried_once_then_paused(usm, tmp_path, monkeypatch):
     run.main(tmp_path)
     before = data(tmp_path)
     monkeypatch.setenv("USM_PASSWORD", "old")
+    monkeypatch.setattr(run, "last_slot", lambda now: now + 100)  # the next refresh time has come
     assert run.main(tmp_path, scheduled=True) == 1
     assert run.main(tmp_path, scheduled=True) == 0
     assert usm.bad_logins == 1 and data(tmp_path) == before and "Incorrect user ID" in status(tmp_path)["error"]
@@ -366,3 +367,25 @@ def test_dates_inside_files(usm, tmp_path, monkeypatch):
 def test_missing_reader_is_reported(usm, tmp_path, monkeypatch):
     monkeypatch.setattr(files, "missing_tools", lambda: ["tesseract"])
     assert run.main(tmp_path) == 0 and data(tmp_path)["problems"] == ["Dates inside files and pictures"]
+
+
+def test_refresh_times():
+    def at(day, hour, minute):
+        return datetime(2026, 12, day, hour, minute, tzinfo=dates.MALAYSIA).timestamp()
+    assert len(run.WEEKDAYS) == 20
+    for now, slot in (((28, 5, 54), (27, 17, 55)), ((28, 5, 55), (28, 5, 55)), ((28, 7, 54), (28, 5, 55)), ((28, 8, 30), (28, 8, 25)),
+                      ((28, 17, 30), (28, 17, 25)), ((28, 23, 59), (28, 17, 55)),
+                      # Saturday and Sunday
+                      ((25, 16, 57), (25, 16, 55)), ((26, 9, 0), (26, 5, 55)), ((27, 17, 54), (27, 5, 55)), ((28, 7, 56), (28, 7, 55))):
+        assert run.last_slot(at(*now)) == at(*slot)
+
+
+def test_late_scheduled_run_is_skipped_when_fresh(usm, tmp_path, monkeypatch):
+    assert run.main(tmp_path) == 0
+    assert status(tmp_path)["at"] >= data(tmp_path)["finished_at"] >= data(tmp_path)["synced_at"]
+    logins = usm.logins
+    monkeypatch.setattr(run, "last_slot", lambda now: now - 100)
+    assert run.main(tmp_path, scheduled=True) == 0 and usm.logins == logins
+    assert run.main(tmp_path) == 0 and usm.logins == logins + 1  # Refresh now always runs
+    monkeypatch.setattr(run, "last_slot", lambda now: now + 100)
+    assert run.main(tmp_path, scheduled=True) == 0 and usm.logins == logins + 2

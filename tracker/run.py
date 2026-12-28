@@ -16,7 +16,18 @@ from .portal import Api, ApiError, LoginBlocked, PortalOffline, TokenExpired, Wr
 from .sync import Syncer
 
 log = logging.getLogger("tracker")
+# Refresh times in Malaysia, in minutes after midnight: 5:55 and 17:55 every day, and from Monday to Friday
+# also every half hour from 7:55 to 17:25.
+# The same list is in docs/app.js and, in UTC, in the workflow of the private repository.
+DAILY, WEEKDAYS = [5 * 60 + 55, 17 * 60 + 55], range(7 * 60 + 55, 17 * 60 + 30, 30)
 WAITS = (60, 180)  # eLearn is sometimes briefly down; three tries in all
+
+
+def last_slot(now):
+    """The latest refresh time that has passed."""
+    today = (int(now) + 8 * 3600) // 86400  # days since Thursday 1 January 1970
+    return max(t for t in (d * 86400 - 8 * 3600 + m * 60 for d in (today - 1, today)
+                           for m in [*DAILY, *(WEEKDAYS if (d + 3) % 7 < 5 else [])]) if t <= now)
 
 
 def read(path):
@@ -51,12 +62,17 @@ def main(folder, scheduled=False):
         # Repeating a rejected password could lock the student's USM account.
         log.info("Paused until someone presses Refresh now: %s", status.get("error"))
         return 0
+    if scheduled and not status.get("error") and status.get("at", 0) >= last_slot(time.time()):
+        # GitHub often starts scheduled runs late; by then the page may have refreshed already.
+        log.info("Already refreshed since the last refresh time.")
+        return 0
     email, password = os.environ.get("USM_EMAIL", "").strip(), os.environ.get("USM_PASSWORD", "")
     error, paused = "", False
     try:
         if not email or not password:
             raise LoginBlocked("The USM_EMAIL and USM_EMAIL_PASSWORD secrets are not set on GitHub yet.")
         fresh, files = refresh(email, password, read(folder / "elearn.json"), read(folder / "read-files.json"))
+        fresh["finished_at"] = int(time.time())
         write(folder / "elearn.json", fresh)
         write(folder / "read-files.json", files)
     except WrongPassword as e:

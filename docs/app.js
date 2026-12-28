@@ -301,7 +301,7 @@ function draw() {
       h("button", {id: "clearCourses", disabled: !on.length, onclick: () => setCourses(codes, false)}, "Untick all")));
   $("noCourses").hidden = !codes.length || on.length > 0;
   $("status").textContent = running ? "Refreshing from eLearn. This takes a minute or two."
-    : `${d.synced_at ? `Updated ${when(d.synced_at)}` : "Not updated yet"}. Next refresh ${dayName(nextRefresh())}, around ${time(nextRefresh())}.`;
+    : `${d.synced_at ? `Updated ${when(d.finished_at || d.synced_at)}` : "Not updated yet"}. Next refresh ${dayName(nextRefresh())}, around ${time(nextRefresh())}.`;
   $("refresh").disabled = running;
   const s = state.status, parts = d.problems || [];
   notice(offline ? "No connection. Showing the last copy saved on this device."
@@ -324,12 +324,15 @@ async function setCourses(codes, show) {
   try { await change("off", list => [...list.filter(c => !codes.includes(c)), ...(show ? [] : codes)]); } catch (e) { notice(e.message); }
 }
 function notice(text) { $("notice").textContent = text; $("notice").hidden = !text; }
-// 6 am and 6 pm in Malaysia are 22:00 and 10:00 UTC.
-function nextRefresh() {
-  const d = new Date(); d.setUTCMinutes(0, 0, 0);
-  do d.setUTCHours(d.getUTCHours() + 1); while (![10, 22].includes(d.getUTCHours()));
-  return d / 1000;
+// Refresh times in Malaysia, in minutes after midnight: 5:55 and 17:55 every day, and from Monday to Friday also
+// every half hour from 7:55 to 17:25. Same as tracker/run.py.
+const WEEKEND = [355, 1075], WEEKDAY = [355, ...Array.from({length: 20}, (_, n) => 475 + 30 * n), 1075];
+function slots() {
+  const today = Math.floor((now() + 28800) / DAY); // days since Thursday 1 January 1970
+  return [today - 1, today, today + 1].flatMap(d => ((d + 3) % 7 < 5 ? WEEKDAY : WEEKEND).map(m => d * DAY - 28800 + m * 60));
 }
+const nextRefresh = () => slots().find(t => t > now());
+const lastSlot = () => slots().filter(t => t <= now()).pop();
 
 // ---- your data, in your own private GitHub repository
 
@@ -434,6 +437,23 @@ async function watch(before, since) {
   timer = setTimeout(() => watch(before, since), 6000);
 }
 
+async function startRefresh() {
+  const run = await latestRun();
+  // One that is already under way, started by GitHub or your other device, is followed instead.
+  const going = run && run.status !== "completed";
+  if (!going) await github("/actions/workflows/refresh.yml/dispatches", {method: "POST", body: {ref: "main"}});
+  running = true; draw(); clearTimeout(timer);
+  timer = setTimeout(() => watch(going || !run ? 0 : run.id, Date.now()), 6000);
+}
+// GitHub's own timer can be hours late. If a refresh time has passed without one, an open page starts it.
+async function catchUp() {
+  if (!token || !state || offline || running || saving || document.hidden || state.status.paused) return;
+  const slot = lastSlot();
+  if ((state.status.at || 0) >= slot || localStorage.getItem("tried") === String(slot)) return;
+  localStorage.setItem("tried", String(slot)); // once for each refresh time, even if it fails
+  try { await startRefresh(); } catch { /* Refresh now still works and shows the reason */ }
+}
+
 async function markDone(w, done) {
   const key = doneKey(w);
   // Marks from earlier academic years are dropped, because eLearn starts again each year.
@@ -532,9 +552,7 @@ $("openIn").addEventListener("change", () => { localStorage.setItem("openIn", $(
 $("refresh").addEventListener("click", async () => {
   try {
     $("refresh").disabled = true;
-    const run = await latestRun(), before = run ? run.id : 0;
-    await github("/actions/workflows/refresh.yml/dispatches", {method: "POST", body: {ref: "main"}});
-    running = true; draw(); timer = setTimeout(() => watch(before, Date.now()), 6000);
+    await startRefresh();
   } catch (e) { notice(e.message); $("refresh").disabled = false; }
 });
 
@@ -544,7 +562,7 @@ $("connectForm").addEventListener("submit", ev => {
   ev.preventDefault();
   // Accept either the key itself or the whole link from another device.
   token = $("key").value.trim().replace(/^.*#key=/, ""); $("key").value = "";
-  localStorage.setItem("token", token); state = null; last = ""; load();
+  localStorage.setItem("token", token); state = null; last = ""; tick();
 });
 $("phone").addEventListener("click", () => {
   const url = `${location.origin}${location.pathname}#key=${token}`, qr = qrcode(0, "M");
@@ -581,8 +599,9 @@ if (token) {
     show();
   }
 } else connect();
-load();
-setInterval(() => document.hidden || load(), 60000);
-document.addEventListener("visibilitychange", () => document.hidden || load());
+const tick = () => document.hidden || load().then(catchUp);
+tick();
+setInterval(tick, 60000);
+document.addEventListener("visibilitychange", tick);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 }

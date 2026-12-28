@@ -4,7 +4,8 @@ One dashboard for eLearn@USM, shared by your laptop and phone: announcements, no
 of quizzes, tests, deadlines and online classes, plus events you add yourself.
 
 This repository is only the program. It holds no personal data. Yours lives in a second, **private** repository called
-`usm-elearn-tracker`, which also runs the refresh around 6 am and 6 pm Malaysia time.
+`usm-elearn-tracker`, which also runs the refresh at 5:55 am and 5:55 pm every day, and every half hour from 7:55 am to
+5:25 pm from Monday to Friday, Malaysia time. GitHub often starts these late, so an open page starts any refresh that is overdue.
 
 ## Setup
 
